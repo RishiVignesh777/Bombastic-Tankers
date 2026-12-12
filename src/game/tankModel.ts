@@ -1,18 +1,29 @@
 import * as THREE from 'three';
 
+const _eyePos = new THREE.Vector3();
+const _lookPos = new THREE.Vector3();
+
 export interface PlayerTankRig {
   root: THREE.Group;
   chassisGroup: THREE.Group;
+  turretGroup: THREE.Group;
+  barrelAssembly: THREE.Group;
   wheels: THREE.Mesh[];
   updateFromState: (
     x: number,
     y: number,
     z: number,
     yaw: number,
+    turretWorldYaw: number,
+    barrelPitch: number,
     pitch: number,
     roll: number,
     trackDistance: number,
     turnVelocity: number,
+  ) => void;
+  getGunnerSightPose: (
+    outEye: THREE.Vector3,
+    outLook: THREE.Vector3,
   ) => void;
   dispose: () => void;
 }
@@ -43,9 +54,8 @@ function createContactShadowTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Builds the composite geometric player tank (11 distinct sub-parts across 3 silhouette scales).
- * Local forward direction is -Z; pivot sits at bottom-center of tracks (y = 0).
- * Turret is fixed to the hull (no independent turret rotation yet).
+ * Builds the composite geometric player tank with an independently rotating
+ * turret + elevating barrel assembly and coaxial gunner sight anchors.
  */
 export function buildPlayerTankRig(): PlayerTankRig {
   const root = new THREE.Group();
@@ -54,6 +64,11 @@ export function buildPlayerTankRig(): PlayerTankRig {
   const chassisGroup = new THREE.Group();
   chassisGroup.name = 'player-tank-chassis';
   root.add(chassisGroup);
+
+  const turretGroup = new THREE.Group();
+  turretGroup.name = 'player-tank-turret';
+  turretGroup.position.set(0, 0, -0.05);
+  chassisGroup.add(turretGroup);
 
   const disposables: Array<{ dispose: () => void }> = [];
   const wheels: THREE.Mesh[] = [];
@@ -86,15 +101,14 @@ export function buildPlayerTankRig(): PlayerTankRig {
   });
   disposables.push(oliveArmorMat, oliveDarkMat, treadMat, gunmetalMat, dustTrimMat);
 
-  // 1. Primary Silhouette: Sloped Lower Armor Hull (ExtrudeGeometry side profile -> centered X)
+  // 1. Primary Silhouette: Sloped Lower Armor Hull
   const hullShape = new THREE.Shape();
-  // Side profile in XY where +X maps to -Z (forward) after rotateY(PI/2)
-  hullShape.moveTo(-2.35, 0.34); // rear lower
-  hullShape.lineTo(1.95, 0.34); // front lower
-  hullShape.lineTo(2.45, 0.76); // sloped lower glacis
-  hullShape.lineTo(1.75, 1.18); // sloped upper glacis
-  hullShape.lineTo(-2.15, 1.18); // top hull deck
-  hullShape.lineTo(-2.45, 0.84); // rear angled plate
+  hullShape.moveTo(-2.35, 0.34);
+  hullShape.lineTo(1.95, 0.34);
+  hullShape.lineTo(2.45, 0.76);
+  hullShape.lineTo(1.75, 1.18);
+  hullShape.lineTo(-2.15, 1.18);
+  hullShape.lineTo(-2.45, 0.84);
   hullShape.closePath();
 
   const hullGeo = new THREE.ExtrudeGeometry(hullShape, {
@@ -112,16 +126,21 @@ export function buildPlayerTankRig(): PlayerTankRig {
   chassisGroup.add(hullMesh);
   disposables.push(hullGeo);
 
-  // 2. Rear Engine Deck & Grille Louvers
+  // 2. Rear Engine Deck & Turret Ring Collar
   const engineDeckGeo = new THREE.BoxGeometry(1.75, 0.24, 1.45);
   const engineDeck = new THREE.Mesh(engineDeckGeo, oliveDarkMat);
   engineDeck.position.set(0, 1.26, 1.32);
   engineDeck.castShadow = true;
   engineDeck.receiveShadow = true;
   chassisGroup.add(engineDeck);
-  disposables.push(engineDeckGeo);
 
-  // 3. Left & Right Track Belts (beveled loop) + Sponson Side Skirts
+  const ringGeo = new THREE.CylinderGeometry(1.06, 1.12, 0.14, 18);
+  const turretRing = new THREE.Mesh(ringGeo, gunmetalMat);
+  turretRing.position.set(0, 1.24, -0.05);
+  chassisGroup.add(turretRing);
+  disposables.push(engineDeckGeo, ringGeo);
+
+  // 3. Left & Right Track Belts + Sponson Side Skirts + Road Wheels
   const trackShape = new THREE.Shape();
   trackShape.moveTo(-2.22, 0.04);
   trackShape.lineTo(2.22, 0.04);
@@ -156,14 +175,12 @@ export function buildPlayerTankRig(): PlayerTankRig {
     trackMesh.receiveShadow = true;
     chassisGroup.add(trackMesh);
 
-    // Armored side skirt over upper track run
     const skirt = new THREE.Mesh(skirtGeo, oliveDarkMat);
     skirt.position.set(side * 1.36, 0.88, 0);
     skirt.castShadow = true;
     skirt.receiveShadow = true;
     chassisGroup.add(skirt);
 
-    // 6 Road Wheels recessed cleanly inside track belt
     for (let w = 0; w < 6; w++) {
       const wz = -1.65 + w * 0.66;
       const wheel = new THREE.Mesh(wheelGeo, oliveDarkMat);
@@ -175,15 +192,32 @@ export function buildPlayerTankRig(): PlayerTankRig {
     }
   }
 
-  // 4. Secondary Read: Fixed Geometric Turret Housing (welded straight ahead)
+  // Hull exhausts & front mudflaps
+  const exhaustGeo = new THREE.BoxGeometry(0.22, 0.34, 0.22);
+  for (const side of [-1, 1]) {
+    const exhaust = new THREE.Mesh(exhaustGeo, gunmetalMat);
+    exhaust.position.set(side * 0.68, 1.12, 2.26);
+    exhaust.rotation.x = -0.22;
+    chassisGroup.add(exhaust);
+  }
+
+  const mudflapGeo = new THREE.BoxGeometry(0.56, 0.18, 0.22);
+  for (const side of [-1, 1]) {
+    const mudflap = new THREE.Mesh(mudflapGeo, dustTrimMat);
+    mudflap.position.set(side * 1.34, 0.68, -2.48);
+    mudflap.rotation.x = 0.35;
+    chassisGroup.add(mudflap);
+  }
+  disposables.push(exhaustGeo, mudflapGeo);
+
+  // 4. Independent Turret Housing (child of turretGroup)
   const turretShape = new THREE.Shape();
-  // Top-down octagonal/sloped armored turret profile
-  turretShape.moveTo(-0.85, 1.05); // rear-left
-  turretShape.lineTo(0.85, 1.05); // rear-right
-  turretShape.lineTo(1.12, 0.15); // mid-right
-  turretShape.lineTo(0.68, -1.15); // front-right
-  turretShape.lineTo(-0.68, -1.15); // front-left
-  turretShape.lineTo(-1.12, 0.15); // mid-left
+  turretShape.moveTo(-0.85, 1.05);
+  turretShape.lineTo(0.85, 1.05);
+  turretShape.lineTo(1.12, 0.15);
+  turretShape.lineTo(0.68, -1.15);
+  turretShape.lineTo(-0.68, -1.15);
+  turretShape.lineTo(-1.12, 0.15);
   turretShape.closePath();
 
   const turretGeo = new THREE.ExtrudeGeometry(turretShape, {
@@ -193,20 +227,40 @@ export function buildPlayerTankRig(): PlayerTankRig {
     bevelSize: 0.12,
     bevelSegments: 2,
   });
-  // Extrude goes along +Z; rotate -PI/2 around X so depth goes +Y, and -Y shape goes -Z
   turretGeo.rotateX(Math.PI / 2);
   const turretMesh = new THREE.Mesh(turretGeo, oliveArmorMat);
-  turretMesh.position.set(0, 1.88, -0.05);
+  turretMesh.position.set(0, 1.88, 0);
   turretMesh.castShadow = true;
   turretMesh.receiveShadow = true;
-  chassisGroup.add(turretMesh);
+  turretGroup.add(turretMesh);
   disposables.push(turretGeo);
 
-  // 5. Gun Mantlet + Main Cannon Barrel + Bore Evacuator + Muzzle Brake (fixed forward, 2.5 deg cant)
+  // Turret Commander Cupola & Rear Bustle Stowage (rotate with turret)
+  const cupolaGeo = new THREE.CylinderGeometry(0.32, 0.36, 0.22, 12);
+  const cupola = new THREE.Mesh(cupolaGeo, oliveDarkMat);
+  cupola.position.set(-0.36, 1.98, 0.27);
+  cupola.castShadow = true;
+  turretGroup.add(cupola);
+
+  const bustleGeo = new THREE.BoxGeometry(1.42, 0.36, 0.46);
+  const bustle = new THREE.Mesh(bustleGeo, oliveDarkMat);
+  bustle.position.set(0, 1.56, 1.23);
+  bustle.castShadow = true;
+  turretGroup.add(bustle);
+
+  // Coaxial gunner sight housing on turret roof
+  const sightBoxGeo = new THREE.BoxGeometry(0.24, 0.18, 0.32);
+  const sightBox = new THREE.Mesh(sightBoxGeo, gunmetalMat);
+  sightBox.position.set(0.32, 1.98, -0.78);
+  sightBox.castShadow = true;
+  turretGroup.add(sightBox);
+  disposables.push(cupolaGeo, bustleGeo, sightBoxGeo);
+
+  // 5. Elevating Barrel Assembly (child of turretGroup)
   const barrelAssembly = new THREE.Group();
-  barrelAssembly.position.set(0, 1.56, -1.2);
-  barrelAssembly.rotation.x = 0.045;
-  chassisGroup.add(barrelAssembly);
+  barrelAssembly.name = 'player-tank-barrel';
+  barrelAssembly.position.set(0, 1.56, -1.15);
+  turretGroup.add(barrelAssembly);
 
   const mantletGeo = new THREE.BoxGeometry(0.76, 0.42, 0.55);
   const mantlet = new THREE.Mesh(mantletGeo, oliveDarkMat);
@@ -235,35 +289,15 @@ export function buildPlayerTankRig(): PlayerTankRig {
   barrelAssembly.add(muzzle);
   disposables.push(mantletGeo, barrelGeo, evacuatorGeo, muzzleGeo);
 
-  // 6. Accent Details: Commander Cupola, Turret Bustle Stowage, Armored Exhaust Stacks, Mudflaps
-  const cupolaGeo = new THREE.CylinderGeometry(0.32, 0.36, 0.22, 12);
-  const cupola = new THREE.Mesh(cupolaGeo, oliveDarkMat);
-  cupola.position.set(-0.36, 1.98, 0.22);
-  cupola.castShadow = true;
-  chassisGroup.add(cupola);
+  // 6. Coaxial Gunner Sight Anchors attached to barrelAssembly
+  // Eye sits slightly above and right of the mantlet so barrel muzzle stays visible near lower edge
+  const gunnerEyeAnchor = new THREE.Object3D();
+  gunnerEyeAnchor.position.set(0.28, 0.42, -0.65);
+  barrelAssembly.add(gunnerEyeAnchor);
 
-  const bustleGeo = new THREE.BoxGeometry(1.42, 0.36, 0.46);
-  const bustle = new THREE.Mesh(bustleGeo, oliveDarkMat);
-  bustle.position.set(0, 1.56, 1.18);
-  bustle.castShadow = true;
-  chassisGroup.add(bustle);
-
-  const exhaustGeo = new THREE.BoxGeometry(0.22, 0.34, 0.22);
-  for (const side of [-1, 1]) {
-    const exhaust = new THREE.Mesh(exhaustGeo, gunmetalMat);
-    exhaust.position.set(side * 0.68, 1.12, 2.26);
-    exhaust.rotation.x = -0.22;
-    chassisGroup.add(exhaust);
-  }
-
-  const mudflapGeo = new THREE.BoxGeometry(0.56, 0.18, 0.22);
-  for (const side of [-1, 1]) {
-    const mudflap = new THREE.Mesh(mudflapGeo, dustTrimMat);
-    mudflap.position.set(side * 1.34, 0.68, -2.48);
-    mudflap.rotation.x = 0.35;
-    chassisGroup.add(mudflap);
-  }
-  disposables.push(cupolaGeo, bustleGeo, exhaustGeo, mudflapGeo);
+  const gunnerLookAnchor = new THREE.Object3D();
+  gunnerLookAnchor.position.set(0.0, 0.02, -110.0);
+  barrelAssembly.add(gunnerLookAnchor);
 
   // 7. Grounding Radial Contact Shadow Disc beneath chassis
   const shadowTex = createContactShadowTexture();
@@ -283,20 +317,43 @@ export function buildPlayerTankRig(): PlayerTankRig {
   return {
     root,
     chassisGroup,
+    turretGroup,
+    barrelAssembly,
     wheels,
-    updateFromState(x, y, z, yaw, pitch, roll, trackDistance, turnVelocity) {
+    updateFromState(
+      x,
+      y,
+      z,
+      yaw,
+      turretWorldYaw,
+      barrelPitch,
+      pitch,
+      roll,
+      trackDistance,
+      turnVelocity,
+    ) {
       root.position.set(x, y, z);
       root.rotation.set(0, yaw, 0);
       chassisGroup.rotation.order = 'YXZ';
       chassisGroup.rotation.set(pitch, 0, roll);
 
-      // Spin left/right road wheels from linear travel + differential turn spin
-      const baseSpin = -trackDistance / 0.28;
+      // Turret rotates independently of hull yaw
+      turretGroup.rotation.y = turretWorldYaw - yaw;
+      barrelAssembly.rotation.x = barrelPitch;
+
+      const baseSpin = -trackDistance / 0.24;
       const diffSpin = turnVelocity * 0.55;
       for (let i = 0; i < wheels.length; i++) {
         const isLeft = i < 6;
         wheels[i].rotation.x = baseSpin + (isLeft ? diffSpin : -diffSpin);
       }
+    },
+    getGunnerSightPose(outEye: THREE.Vector3, outLook: THREE.Vector3) {
+      root.updateMatrixWorld(true);
+      gunnerEyeAnchor.getWorldPosition(_eyePos);
+      gunnerLookAnchor.getWorldPosition(_lookPos);
+      outEye.copy(_eyePos);
+      outLook.copy(_lookPos);
     },
     dispose() {
       for (const d of disposables) d.dispose();

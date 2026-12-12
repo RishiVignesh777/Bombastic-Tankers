@@ -24,14 +24,19 @@ export default function App() {
   const [hud, setHud] = useState<HudTelemetry>({
     speedKmh: 0,
     headingDeg: 0,
+    turretHeadingDeg: 0,
     reverse: false,
+    cameraMode: 'chase',
   });
   const [contextLost, setContextLost] = useState(false);
 
-  // Sync body[data-state] immediately
   useEffect(() => {
     document.body.dataset.state = phase;
   }, [phase]);
+
+  useEffect(() => {
+    document.body.dataset.camera = hud.cameraMode;
+  }, [hud.cameraMode]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -91,6 +96,11 @@ export default function App() {
     engineRef.current?.resetTank();
   }, []);
 
+  const handleToggleSight = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
+    e?.currentTarget.blur();
+    engineRef.current?.toggleCameraMode();
+  }, []);
+
   const handleReturnTitle = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
     engineRef.current?.resetTank();
@@ -99,16 +109,17 @@ export default function App() {
     engineRef.current?.setPhase('title');
   }, []);
 
+  const isGunner = hud.cameraMode === 'gunner';
+
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#d7c7a9]">
-      {/* Isolated WebGL canvas mount — sibling to HUD so state updates never reset WebGL */}
+      {/* Isolated WebGL canvas mount */}
       <div ref={mountRef} className="fixed inset-0" />
 
-      {/* Title Screen Overlay — upper sky negative space so parked tank stays prominent */}
+      {/* Title Screen Overlay */}
       {phase === 'title' && (
         <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between px-6 py-8 sm:px-10 sm:py-10">
           <div className="max-w-xl pointer-events-auto">
-            {/* Custom inline SVG military armor emblem + title lockup */}
             <div className="flex items-center gap-3.5 mb-3">
               <svg
                 viewBox="0 0 48 32"
@@ -162,7 +173,7 @@ export default function App() {
             </div>
 
             <p className="text-sm sm:text-base font-medium text-[#3b392e] max-w-md mb-6 leading-relaxed">
-              Open scrubland proving ground. Drive across rolling dunes, low ridgelines, craters, and concrete bunkers.
+              Open scrubland proving ground. Drive across rolling dunes, steer the independent turret with your mouse, and toggle gunner optics.
             </p>
 
             <button
@@ -177,85 +188,204 @@ export default function App() {
 
           <div className="flex justify-center">
             <p className="text-xs sm:text-sm font-medium tracking-wide text-[#2d2c24] bg-[#ebe2cd]/75 px-3.5 py-1.5 border border-[#8e8269]/40">
-              W / S Forward &amp; Reverse · A / D Rotate Hull · Arrow Keys Supported · P Pause
+              WASD Drive · Mouse Aim Turret · Right-Click / V Gunner Sight · P Pause
             </p>
           </div>
         </div>
       )}
 
-      {/* Active Driving HUD — compact corner readouts, >= 90% unobstructed viewport */}
+      {/* Active Driving HUD & Center Reticle */}
       {phase === 'playing' && (
-        <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 sm:p-6">
-          <div className="flex items-start justify-between gap-4">
-            {/* Top-left tactical speed & heading instrument */}
+        <>
+          {/* Subtle optical vignette frame when zoomed in Gunner Sight (no backdrop-filter) */}
+          {isGunner && (
             <div
-              className="flex items-baseline gap-5 px-4 py-2.5 bg-[#23251e]/85 border border-[#96896b]/50 text-[#f3ecdc]"
-              aria-label="Tank Telemetry"
-            >
-              <div className="flex items-baseline gap-1.5">
-                <span
-                  className="font-display text-3xl font-bold tabular-nums leading-none"
-                  data-testid="hud-speed"
-                >
-                  {hud.speedKmh}
-                </span>
-                <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
-                  {hud.reverse ? 'REV KM/H' : 'KM/H'}
-                </span>
+              className="fixed inset-0 z-10 pointer-events-none"
+              style={{
+                background:
+                  'radial-gradient(circle at 50% 50%, rgba(16,18,13,0) 46%, rgba(16,18,13,0.42) 78%, rgba(12,14,10,0.78) 100%)',
+              }}
+              aria-hidden="true"
+            />
+          )}
+
+          {/* Simple Center Reticle — visible in both Chase and Gunner Sight camera modes */}
+          <div
+            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none"
+            data-testid="center-reticle"
+            data-mode={hud.cameraMode}
+            aria-hidden="true"
+          >
+            {isGunner ? (
+              <svg viewBox="0 0 120 120" className="w-28 h-28 overflow-visible">
+                {/* Outer optic circle */}
+                <circle
+                  cx="60"
+                  cy="60"
+                  r="48"
+                  fill="none"
+                  stroke="#181a14"
+                  strokeOpacity="0.6"
+                  strokeWidth="2.4"
+                />
+                <circle
+                  cx="60"
+                  cy="60"
+                  r="48"
+                  fill="none"
+                  stroke="#f4ebd4"
+                  strokeOpacity="0.85"
+                  strokeWidth="1.1"
+                />
+                {/* Crosshair arms with center gap */}
+                <g stroke="#181a14" strokeOpacity="0.7" strokeWidth="2.8" strokeLinecap="square">
+                  <line x1="8" y1="60" x2="48" y2="60" />
+                  <line x1="72" y1="60" x2="112" y2="60" />
+                  <line x1="60" y1="8" x2="60" y2="48" />
+                  <line x1="60" y1="72" x2="60" y2="112" />
+                </g>
+                <g stroke="#f4ebd4" strokeOpacity="0.95" strokeWidth="1.3" strokeLinecap="square">
+                  <line x1="8" y1="60" x2="48" y2="60" />
+                  <line x1="72" y1="60" x2="112" y2="60" />
+                  <line x1="60" y1="8" x2="60" y2="48" />
+                  <line x1="60" y1="72" x2="60" y2="112" />
+                </g>
+                {/* Stadia tick marks */}
+                <g stroke="#f4ebd4" strokeOpacity="0.85" strokeWidth="1.2">
+                  <line x1="34" y1="57" x2="34" y2="63" />
+                  <line x1="86" y1="57" x2="86" y2="63" />
+                  <line x1="57" y1="78" x2="63" y2="78" />
+                  <line x1="58" y1="88" x2="62" y2="88" />
+                </g>
+                {/* Center aiming pip */}
+                <circle cx="60" cy="60" r="2.2" fill="#e6b85c" stroke="#181a14" strokeWidth="1" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 48 48" className="w-11 h-11 overflow-visible">
+                <g stroke="#181a14" strokeOpacity="0.65" strokeWidth="2.6" strokeLinecap="square">
+                  <line x1="6" y1="24" x2="17" y2="24" />
+                  <line x1="31" y1="24" x2="42" y2="24" />
+                  <line x1="24" y1="6" x2="24" y2="17" />
+                  <line x1="24" y1="31" x2="24" y2="42" />
+                </g>
+                <g stroke="#f6eed8" strokeOpacity="0.95" strokeWidth="1.3" strokeLinecap="square">
+                  <line x1="6" y1="24" x2="17" y2="24" />
+                  <line x1="31" y1="24" x2="42" y2="24" />
+                  <line x1="24" y1="6" x2="24" y2="17" />
+                  <line x1="24" y1="31" x2="24" y2="42" />
+                </g>
+                <circle cx="24" cy="24" r="1.8" fill="#e6b85c" stroke="#181a14" strokeWidth="0.9" />
+              </svg>
+            )}
+          </div>
+
+          <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 sm:p-6">
+            <div className="flex items-start justify-between gap-4">
+              {/* Top-left tactical speed, hull heading & turret azimuth */}
+              <div
+                className="flex items-baseline gap-5 px-4 py-2.5 bg-[#23251e]/85 border border-[#96896b]/50 text-[#f3ecdc]"
+                aria-label="Tank Telemetry"
+              >
+                <div className="flex items-baseline gap-1.5">
+                  <span
+                    className="font-display text-3xl font-bold tabular-nums leading-none"
+                    data-testid="hud-speed"
+                  >
+                    {hud.speedKmh}
+                  </span>
+                  <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
+                    {hud.reverse ? 'REV KM/H' : 'KM/H'}
+                  </span>
+                </div>
+
+                <div className="w-px h-5 bg-[#96896b]/35 self-center" aria-hidden="true" />
+
+                <div className="flex items-baseline gap-1.5">
+                  <span
+                    className="font-display text-2xl font-semibold tabular-nums leading-none"
+                    data-testid="hud-heading"
+                  >
+                    {String(hud.headingDeg).padStart(3, '0')}°
+                  </span>
+                  <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
+                    HULL
+                  </span>
+                </div>
+
+                <div className="w-px h-5 bg-[#96896b]/35 self-center" aria-hidden="true" />
+
+                <div className="flex items-baseline gap-1.5">
+                  <span
+                    className="font-display text-2xl font-semibold tabular-nums leading-none text-[#e6b85c]"
+                    data-testid="hud-turret"
+                  >
+                    {String(hud.turretHeadingDeg).padStart(3, '0')}°
+                  </span>
+                  <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
+                    TUR
+                  </span>
+                </div>
               </div>
 
-              <div className="w-px h-5 bg-[#96896b]/35 self-center" aria-hidden="true" />
-
-              <div className="flex items-baseline gap-1.5">
-                <span
-                  className="font-display text-2xl font-semibold tabular-nums leading-none"
-                  data-testid="hud-heading"
+              {/* Top-right compact Sight toggle, Reset & Pause controls */}
+              <div className="flex items-center gap-2 pointer-events-auto">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={handleToggleSight}
+                  data-testid="toggle-sight-btn"
+                  aria-label="Toggle gunner sight camera"
+                  className={`flex items-center gap-1.5 px-3 py-2 border font-display text-xs font-semibold tracking-wider uppercase cursor-pointer transition-colors ${
+                    isGunner
+                      ? 'bg-[#53603c] hover:bg-[#627147] text-[#f6f1e4] border-[#e6b85c]/70'
+                      : 'bg-[#23251e]/85 hover:bg-[#32352b] text-[#f3ecdc] border-[#96896b]/50'
+                  }`}
                 >
-                  {String(hud.headingDeg).padStart(3, '0')}°
-                </span>
-                <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
-                  HDG
-                </span>
+                  <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" aria-hidden="true">
+                    <circle cx="12" cy="12" r="7" />
+                    <line x1="12" y1="2" x2="12" y2="7" />
+                    <line x1="12" y1="17" x2="12" y2="22" />
+                    <line x1="2" y1="12" x2="7" y2="12" />
+                    <line x1="17" y1="12" x2="22" y2="12" />
+                  </svg>
+                  <span>{isGunner ? 'Gunner 2.4× [V]' : 'Chase View [V]'}</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={handleReset}
+                  aria-label="Reset tank position"
+                  className="flex items-center gap-1.5 px-3 py-2 bg-[#23251e]/85 hover:bg-[#32352b] text-[#f3ecdc] border border-[#96896b]/50 font-display text-xs font-semibold tracking-wider uppercase cursor-pointer transition-colors"
+                >
+                  <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" aria-hidden="true">
+                    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                    <path d="M3 3v5h5" />
+                  </svg>
+                  <span>Reset [R]</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={handlePause}
+                  aria-label="Pause simulation"
+                  className="flex items-center gap-1.5 px-3 py-2 bg-[#23251e]/85 hover:bg-[#32352b] text-[#f3ecdc] border border-[#96896b]/50 font-display text-xs font-semibold tracking-wider uppercase cursor-pointer transition-colors"
+                >
+                  <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
+                    <rect x="6" y="5" width="4" height="14" />
+                    <rect x="14" y="5" width="4" height="14" />
+                  </svg>
+                  <span>Pause [P]</span>
+                </button>
               </div>
             </div>
 
-            {/* Top-right compact Reset & Pause controls */}
-            <div className="flex items-center gap-2 pointer-events-auto">
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={handleReset}
-                aria-label="Reset tank position"
-                className="flex items-center gap-1.5 px-3 py-2 bg-[#23251e]/85 hover:bg-[#32352b] text-[#f3ecdc] border border-[#96896b]/50 font-display text-xs font-semibold tracking-wider uppercase cursor-pointer transition-colors"
-              >
-                <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" aria-hidden="true">
-                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                  <path d="M3 3v5h5" />
-                </svg>
-                <span>Reset [R]</span>
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={handlePause}
-                aria-label="Pause simulation"
-                className="flex items-center gap-1.5 px-3 py-2 bg-[#23251e]/85 hover:bg-[#32352b] text-[#f3ecdc] border border-[#96896b]/50 font-display text-xs font-semibold tracking-wider uppercase cursor-pointer transition-colors"
-              >
-                <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
-                  <rect x="6" y="5" width="4" height="14" />
-                  <rect x="14" y="5" width="4" height="14" />
-                </svg>
-                <span>Pause [P]</span>
-              </button>
+            <div className="flex justify-center">
+              <p className="text-xs font-medium tracking-wide text-[#f3ecdc]/90 bg-[#23251e]/70 px-3 py-1 border border-[#96896b]/35">
+                WASD Drive · Mouse Aim Turret · Right-Click / V / Shift Gunner Sight · R Reset · P Pause
+              </p>
             </div>
           </div>
-
-          <div className="flex justify-center">
-            <p className="text-xs font-medium tracking-wide text-[#f3ecdc]/90 bg-[#23251e]/70 px-3 py-1 border border-[#96896b]/35">
-              W / S Throttle · A / D Steer Hull · R Reset · P Pause
-            </p>
-          </div>
-        </div>
+        </>
       )}
 
       {/* Pause Modal */}
@@ -274,7 +404,7 @@ export default function App() {
               Simulation Paused
             </h2>
             <p className="text-sm text-[#c7b896] mb-6">
-              Speed {hud.speedKmh} km/h · Heading {String(hud.headingDeg).padStart(3, '0')}°
+              Speed {hud.speedKmh} km/h · Hull {String(hud.headingDeg).padStart(3, '0')}° · Turret {String(hud.turretHeadingDeg).padStart(3, '0')}°
             </p>
 
             <div className="flex flex-col gap-2.5">

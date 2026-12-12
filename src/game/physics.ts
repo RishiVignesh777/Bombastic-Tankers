@@ -11,15 +11,19 @@ export interface ObstacleCollider {
   radius: number;
 }
 
+export type CameraMode = 'chase' | 'gunner';
+
 export interface TankState {
   x: number;
   y: number;
   z: number;
-  yaw: number; // Radians around +Y; yaw=0 faces -Z
+  yaw: number; // Hull radians around +Y; yaw=0 faces -Z
+  turretWorldYaw: number; // Independent turret world yaw (radians around +Y)
+  barrelPitch: number; // Barrel elevation (radians, + = up, - = down)
   forwardSpeed: number; // m/s along hull forward
   angularVelocity: number; // rad/s around +Y
-  pitch: number; // Smoothed visual pitch (radians)
-  roll: number; // Smoothed visual roll (radians)
+  pitch: number; // Smoothed visual hull pitch (radians)
+  roll: number; // Smoothed visual hull roll (radians)
   trackDistance: number; // Cumulative wheel/tread travel distance (m)
 }
 
@@ -30,6 +34,7 @@ export interface ChaseCameraState {
   lookX: number;
   lookY: number;
   lookZ: number;
+  fov: number;
 }
 
 export const TANK_PARAMS = {
@@ -42,6 +47,10 @@ export const TANK_PARAMS = {
   maxTurnRate: 1.55, // rad/s
   turnAccel: 5.4, // rad/s^2
   turnDrag: 6.2, // exponential angular decay when steer == 0
+  turretTraverseSpeed: 2.6, // rad/s independent turret slewing speed
+  barrelElevateSpeed: 1.4, // rad/s barrel elevation rate
+  minBarrelPitch: -0.14, // ~ -8 deg depression
+  maxBarrelPitch: 0.36, // ~ +20.6 deg elevation
   collisionRadius: 2.45, // bounding radius of hull
   halfTrackWidth: 1.45, // meters left/right for terrain tilt sampling
   halfTrackLength: 2.05, // meters front/rear for terrain tilt sampling
@@ -56,7 +65,17 @@ export const CAMERA_PARAMS = {
   positionLambda: 6.2,
   lookLambda: 8.5,
   minGroundClearance: 1.35,
+  chaseFov: 56,
+  gunnerFov: 24,
+  fovLambda: 12.0,
 } as const;
+
+export function normalizeAngle(angle: number): number {
+  let a = angle % (Math.PI * 2);
+  if (a > Math.PI) a -= Math.PI * 2;
+  if (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
 
 export function createInitialTankState(getHeight: (x: number, z: number) => number): TankState {
   return {
@@ -64,6 +83,8 @@ export function createInitialTankState(getHeight: (x: number, z: number) => numb
     y: getHeight(0, 0),
     z: 0,
     yaw: 0,
+    turretWorldYaw: 0,
+    barrelPitch: 0.03,
     forwardSpeed: 0,
     angularVelocity: 0,
     pitch: 0,
@@ -83,6 +104,7 @@ export function createInitialCameraState(tank: TankState): ChaseCameraState {
     lookX: tank.x - sinY * CAMERA_PARAMS.lookAheadDistance,
     lookY: tank.y + CAMERA_PARAMS.lookAtHeight,
     lookZ: tank.z - cosY * CAMERA_PARAMS.lookAheadDistance,
+    fov: CAMERA_PARAMS.chaseFov,
   };
 }
 
@@ -92,6 +114,67 @@ function damp(current: number, target: number, lambda: number, dt: number): numb
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function moveTowardAngle(current: number, target: number, maxStep: number): number {
+  const diff = normalizeAngle(target - current);
+  if (Math.abs(diff) <= maxStep) return normalizeAngle(target);
+  return normalizeAngle(current + Math.sign(diff) * maxStep);
+}
+
+/**
+ * Computes desired turret world yaw and barrel pitch to aim at a 3D world point.
+ */
+export function aimAnglesToWorldPoint(
+  tank: TankState,
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+): { yaw: number; pitch: number } {
+  const pivotY = tank.y + 1.56;
+  const dx = targetX - tank.x;
+  const dz = targetZ - tank.z;
+  const dy = targetY - pivotY;
+  const horizDist = Math.max(0.5, Math.hypot(dx, dz));
+
+  // Forward is (-sin(yaw), 0, -cos(yaw)) => yaw = atan2(-dx, -dz)
+  const yaw = Math.atan2(-dx, -dz);
+  const pitch = clamp(
+    Math.atan2(dy, horizDist),
+    TANK_PARAMS.minBarrelPitch,
+    TANK_PARAMS.maxBarrelPitch,
+  );
+  return { yaw, pitch };
+}
+
+/**
+ * Smoothly traverses the independent turret + barrel toward desired world angles.
+ * Remains independent of hull rotation.
+ */
+export function stepTurretAim(
+  state: TankState,
+  targetWorldYaw: number,
+  targetBarrelPitch: number,
+  rawDt: number,
+): void {
+  const dt = Math.min(Math.max(rawDt, 0), 0.05);
+  if (dt <= 0) return;
+
+  const maxYawStep = TANK_PARAMS.turretTraverseSpeed * dt;
+  state.turretWorldYaw = moveTowardAngle(state.turretWorldYaw, targetWorldYaw, maxYawStep);
+
+  const clampedPitch = clamp(
+    targetBarrelPitch,
+    TANK_PARAMS.minBarrelPitch,
+    TANK_PARAMS.maxBarrelPitch,
+  );
+  const maxPitchStep = TANK_PARAMS.barrelElevateSpeed * dt;
+  const pitchDiff = clampedPitch - state.barrelPitch;
+  if (Math.abs(pitchDiff) <= maxPitchStep) {
+    state.barrelPitch = clampedPitch;
+  } else {
+    state.barrelPitch += Math.sign(pitchDiff) * maxPitchStep;
+  }
 }
 
 /**
@@ -150,10 +233,7 @@ export function stepTankPhysics(
     }
   }
 
-  state.yaw += state.angularVelocity * dt;
-  // Keep yaw bounded in [-PI, PI] for clean heading readouts
-  if (state.yaw > Math.PI) state.yaw -= Math.PI * 2;
-  if (state.yaw < -Math.PI) state.yaw += Math.PI * 2;
+  state.yaw = normalizeAngle(state.yaw + state.angularVelocity * dt);
 
   // 3. Translate along hull forward vector: (-sin(yaw), 0, -cos(yaw))
   const sinY = Math.sin(state.yaw);
@@ -230,9 +310,7 @@ export function stepTankPhysics(
   const leftAvg = (hFL + hRL) * 0.5;
   const rightAvg = (hFR + hRR) * 0.5;
 
-  // Positive pitch tilts nose up (+X rotation when facing -Z)
   const targetPitch = Math.atan2(frontAvg - rearAvg, hl * 2);
-  // Positive roll tilts left side down / right side up (around local -Z / +Z)
   const targetRoll = Math.atan2(leftAvg - rightAvg, hw * 2);
 
   state.pitch = damp(state.pitch, clamp(targetPitch, -0.45, 0.45), 11.0, dt);
@@ -241,7 +319,7 @@ export function stepTankPhysics(
 
 /**
  * Updates the third-person chase camera behind and above the tank,
- * smoothly damping position and look target while preventing ground clipping.
+ * smoothly damping position, look target, and FOV while preventing ground clipping.
  */
 export function stepChaseCamera(
   cam: ChaseCameraState,
@@ -281,13 +359,39 @@ export function stepChaseCamera(
   cam.lookX = damp(cam.lookX, desiredLookX, CAMERA_PARAMS.lookLambda, dt);
   cam.lookY = damp(cam.lookY, desiredLookY, CAMERA_PARAMS.lookLambda, dt);
   cam.lookZ = damp(cam.lookZ, desiredLookZ, CAMERA_PARAMS.lookLambda, dt);
+  cam.fov = damp(cam.fov, CAMERA_PARAMS.chaseFov, CAMERA_PARAMS.fovLambda, dt);
+}
+
+/**
+ * Updates the zoomed gunner sight camera directly from the barrel/optic world pose
+ * so the center reticle stays locked straight down the barrel line of sight.
+ */
+export function stepGunnerCamera(
+  cam: ChaseCameraState,
+  eyeX: number,
+  eyeY: number,
+  eyeZ: number,
+  lookX: number,
+  lookY: number,
+  lookZ: number,
+  rawDt: number,
+): void {
+  const dt = Math.min(Math.max(rawDt, 0), 0.05);
+  if (dt <= 0) return;
+
+  cam.x = damp(cam.x, eyeX, 24.0, dt);
+  cam.y = damp(cam.y, eyeY, 24.0, dt);
+  cam.z = damp(cam.z, eyeZ, 24.0, dt);
+  cam.lookX = damp(cam.lookX, lookX, 28.0, dt);
+  cam.lookY = damp(cam.lookY, lookY, 28.0, dt);
+  cam.lookZ = damp(cam.lookZ, lookZ, 28.0, dt);
+  cam.fov = damp(cam.fov, CAMERA_PARAMS.gunnerFov, CAMERA_PARAMS.fovLambda, dt);
 }
 
 /**
  * Returns compass heading in degrees [0..359], where 0 is North (-Z) and 90 is East (+X).
  */
 export function tankHeadingDegrees(yaw: number): number {
-  // Forward is (-sin(yaw), -cos(yaw)); clockwise from North (-Z) is -yaw
   const deg = ((-yaw * 180) / Math.PI) % 360;
   return Math.round((deg + 360) % 360) % 360;
 }

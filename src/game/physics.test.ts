@@ -7,12 +7,16 @@ import {
   craterMaskAt,
 } from './terrain';
 import {
+  CAMERA_PARAMS,
+  TANK_PARAMS,
+  aimAnglesToWorldPoint,
   createInitialCameraState,
   createInitialTankState,
   stepChaseCamera,
+  stepGunnerCamera,
   stepTankPhysics,
+  stepTurretAim,
   tankHeadingDegrees,
-  TANK_PARAMS,
 } from './physics';
 
 test('terrain heightfield produces craters and gentle spawn basin', () => {
@@ -35,7 +39,6 @@ test('tank accelerates forward with W and coasts with momentum instead of stoppi
   const flatGround = () => 0;
   const tank = createInitialTankState(flatGround);
 
-  // Hold throttle forward for 0.5s (10 steps at 0.05s)
   for (let i = 0; i < 10; i++) {
     stepTankPhysics(tank, { throttle: 1, steer: 0 }, [], flatGround, 0.05);
   }
@@ -43,13 +46,13 @@ test('tank accelerates forward with W and coasts with momentum instead of stoppi
   assert.ok(tank.z < -1, 'tank facing -Z should move in -Z direction');
 
   const speedAtRelease = tank.forwardSpeed;
-  // Release throttle for 0.1s: tank must still have significant forward momentum
   stepTankPhysics(tank, { throttle: 0, steer: 0 }, [], flatGround, 0.05);
   stepTankPhysics(tank, { throttle: 0, steer: 0 }, [], flatGround, 0.05);
-  assert.ok(tank.forwardSpeed > speedAtRelease * 0.5 && tank.forwardSpeed < speedAtRelease,
-    'tank should coast smoothly with inertia after releasing throttle');
+  assert.ok(
+    tank.forwardSpeed > speedAtRelease * 0.5 && tank.forwardSpeed < speedAtRelease,
+    'tank should coast smoothly with inertia after releasing throttle',
+  );
 
-  // Coast long enough to come to rest
   for (let i = 0; i < 80; i++) {
     stepTankPhysics(tank, { throttle: 0, steer: 0 }, [], flatGround, 0.05);
   }
@@ -66,7 +69,6 @@ test('tank reverses with S and turns hull tank-style with A/D', () => {
   assert.ok(tank.forwardSpeed < -3, 'tank should reverse with negative throttle');
   assert.ok(tank.z > 0.5, 'tank reversing from -Z facing should move toward +Z');
 
-  // Turn left (A -> steer = +1)
   const yawBefore = tank.yaw;
   for (let i = 0; i < 10; i++) {
     stepTankPhysics(tank, { throttle: 0, steer: 1 }, [], flatGround, 0.05);
@@ -95,17 +97,14 @@ test('chase camera follows tank position and hull rotation behind and above', ()
   const tank = createInitialTankState(groundHeightAt);
   const cam = createInitialCameraState(tank);
 
-  // Initially behind tank (+Z) and above
   assert.ok(cam.z > tank.z + 8, 'camera starts behind tank');
   assert.ok(cam.y > tank.y + 3, 'camera starts above tank');
 
-  // Rotate tank 90 degrees left (yaw = +PI/2, facing -X) and drive forward
   for (let i = 0; i < 40; i++) {
     stepTankPhysics(tank, { throttle: 1, steer: i < 20 ? 1 : 0 }, [], groundHeightAt, 0.05);
     stepChaseCamera(cam, tank, groundHeightAt, 0.05);
   }
 
-  // Camera should be behind tank along its new heading and above terrain
   const fwdX = -Math.sin(tank.yaw);
   const fwdZ = -Math.cos(tank.yaw);
   const toTankX = tank.x - cam.x;
@@ -114,4 +113,41 @@ test('chase camera follows tank position and hull rotation behind and above', ()
   assert.ok(dot > 5, 'camera must remain behind the tank relative to its rotated hull heading');
   assert.ok(cam.y > groundHeightAt(cam.x, cam.z) + 1.0, 'camera must stay above terrain');
   assert.ok(tankHeadingDegrees(0) === 0 && tankHeadingDegrees(-Math.PI / 2) === 90);
+});
+
+test('independent turret tracks world target regardless of hull rotation', () => {
+  const flatGround = () => 0;
+  const tank = createInitialTankState(flatGround);
+
+  // Target due East (+X = 50, Z = 0): world yaw should be -PI/2
+  const aim = aimAnglesToWorldPoint(tank, 50, 2, 0);
+  assert.ok(Math.abs(aim.yaw - -Math.PI / 2) < 0.01, 'aiming East yields yaw = -PI/2');
+
+  // Rotate hull left (+Y) while aiming turret East
+  for (let i = 0; i < 25; i++) {
+    stepTankPhysics(tank, { throttle: 0, steer: 1 }, [], flatGround, 0.05);
+    stepTurretAim(tank, aim.yaw, aim.pitch, 0.05);
+  }
+
+  assert.ok(tank.yaw > 0.7, 'hull rotated significantly left');
+  assert.ok(
+    Math.abs(tank.turretWorldYaw - -Math.PI / 2) < 0.05,
+    'turret world yaw remains locked onto East target independently of hull yaw',
+  );
+  assert.ok(
+    tank.barrelPitch >= TANK_PARAMS.minBarrelPitch && tank.barrelPitch <= TANK_PARAMS.maxBarrelPitch,
+    'barrel pitch stays within mechanical elevation limits',
+  );
+});
+
+test('gunner sight camera zooms FOV and aligns with barrel pose', () => {
+  const tank = createInitialTankState(groundHeightAt);
+  const cam = createInitialCameraState(tank);
+  assert.equal(cam.fov, CAMERA_PARAMS.chaseFov);
+
+  for (let i = 0; i < 30; i++) {
+    stepGunnerCamera(cam, 0.3, 2.0, -1.8, 0, 1.6, -100, 0.05);
+  }
+  assert.ok(cam.fov < 26, 'gunner camera smoothly zooms to narrow gunner FOV');
+  assert.ok(cam.z < 0 && cam.lookZ < -50, 'gunner camera aligns downrange along barrel');
 });
