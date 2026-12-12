@@ -1,0 +1,6 @@
+{
+  "name": "Desert Armor Proving Ground",
+  "description": "A 3D armored tank driving sandbox set in a rolling desert and scrubland battlefield arena with earth-tone terrain, bunkers, craters, and third-person chase camera.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
