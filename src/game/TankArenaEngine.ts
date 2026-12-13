@@ -58,15 +58,11 @@ const _muzzlePos = new THREE.Vector3();
 const _muzzleDir = new THREE.Vector3();
 const _impactsScratch: ShellImpact[] = [];
 
-function detectSoftwareGl(): boolean {
+function isSoftwareRenderer(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
   try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-    if (!gl) return true;
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
     const gpu = String(gl.getParameter(param) || '');
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
     return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
   } catch {
     return true;
@@ -135,7 +131,7 @@ export class TankArenaEngine {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly muzzleLight: THREE.PointLight;
-  private readonly envMap: THREE.Texture;
+  private readonly envMap: THREE.Texture | null;
   private readonly env: ReturnType<typeof buildBattlefieldEnvironment>;
   private readonly tankRig: ReturnType<typeof buildPlayerTankRig>;
   private readonly dustPool: TreadDustPool;
@@ -165,6 +161,7 @@ export class TankArenaEngine {
   private frameId = 0;
   private isTimerId = false;
   private disposed = false;
+  private contextLost = false;
   private lastTimestamp = 0;
   private titleOrbitAngle = 0.45;
   private hudEmitAccum = 0;
@@ -190,12 +187,14 @@ export class TankArenaEngine {
     this.container = container;
     this.callbacks = callbacks;
     this.phase = initialPhase;
-    this.isSoftwareGl = detectSoftwareGl();
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
+      antialias: true,
+      powerPreference: 'default',
     });
+    const gl = this.renderer.getContext();
+    this.isSoftwareGl = isSoftwareRenderer(gl);
+
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -203,7 +202,7 @@ export class TankArenaEngine {
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const width = Math.max(1, container.clientWidth || window.innerWidth);
     const height = Math.max(1, container.clientHeight || window.innerHeight);
@@ -219,10 +218,15 @@ export class TankArenaEngine {
     this.scene.background = new THREE.Color(horizonHex);
     this.scene.fog = new THREE.FogExp2(horizonHex, 0.0054);
 
-    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.envMap = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = this.envMap;
-    pmremGenerator.dispose();
+    if (!gl.isContextLost()) {
+      const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+      this.envMap = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environment = this.envMap;
+      pmremGenerator.dispose();
+    } else {
+      this.envMap = null;
+      this.contextLost = true;
+    }
 
     this.skyDome = this.createSkyDome();
     this.scene.add(this.skyDome);
@@ -274,10 +278,6 @@ export class TankArenaEngine {
     this.reloadState = createInitialReloadState();
     this.syncTankAndCameraImmediate();
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
-
     this.onResizeBound = this.handleResize.bind(this);
     this.onKeyDownBound = this.handleKeyDown.bind(this);
     this.onKeyUpBound = this.handleKeyUp.bind(this);
@@ -290,10 +290,19 @@ export class TankArenaEngine {
     };
     this.onContextLostBound = (e: Event) => {
       e.preventDefault();
+      this.contextLost = true;
+      if (this.isTimerId) {
+        window.clearTimeout(this.frameId);
+      } else {
+        window.cancelAnimationFrame(this.frameId);
+      }
       this.callbacks.onContextLostChange?.(true);
     };
     this.onContextRestoredBound = () => {
+      this.contextLost = false;
       this.callbacks.onContextLostChange?.(false);
+      this.lastTimestamp = performance.now();
+      this.scheduleNextFrame(true);
     };
 
     window.addEventListener('resize', this.onResizeBound);
@@ -638,7 +647,12 @@ export class TankArenaEngine {
   }
 
   private tick = (): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
+    if (this.renderer.getContext().isContextLost()) {
+      this.contextLost = true;
+      this.callbacks.onContextLostChange?.(true);
+      return;
+    }
 
     const now = performance.now();
     const rawDt = (now - this.lastTimestamp) / 1000;
@@ -812,7 +826,7 @@ export class TankArenaEngine {
   };
 
   private scheduleNextFrame(initial: boolean): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
 
     if (initial) {
       this.isTimerId = false;
@@ -830,12 +844,17 @@ export class TankArenaEngine {
 
   private afterDraw(cb: () => void): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (gl.isContextLost()) {
+      this.contextLost = true;
+      this.callbacks.onContextLostChange?.(true);
+      return;
+    }
     if (typeof gl.fenceSync === 'function') {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       const poll = () => {
-        if (this.disposed) {
-          if (sync) gl.deleteSync(sync);
+        if (this.disposed || this.contextLost || gl.isContextLost()) {
+          if (sync && !gl.isContextLost()) gl.deleteSync(sync);
           return;
         }
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
@@ -882,7 +901,9 @@ export class TankArenaEngine {
     this.effectsPool.dispose();
     this.skyDome.geometry.dispose();
     (this.skyDome.material as THREE.Material).dispose();
-    this.envMap.dispose();
+    if (this.envMap) {
+      this.envMap.dispose();
+    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
