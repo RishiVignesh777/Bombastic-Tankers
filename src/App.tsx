@@ -19,6 +19,7 @@ function getInitialPhase(): GamePhase {
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<TankArenaEngine | null>(null);
+  const reloadBarRef = useRef<HTMLDivElement | null>(null);
 
   const [phase, setPhase] = useState<GamePhase>(getInitialPhase);
   const [hud, setHud] = useState<HudTelemetry>({
@@ -27,6 +28,8 @@ export default function App() {
     turretHeadingDeg: 0,
     reverse: false,
     cameraMode: 'chase',
+    reloadReady: true,
+    reloadRemaining: 0,
   });
   const [contextLost, setContextLost] = useState(false);
 
@@ -54,6 +57,12 @@ export default function App() {
         },
         onHudUpdate: (telemetry) => {
           setHud(telemetry);
+        },
+        onReloadBarFrame: (progress, ready) => {
+          if (reloadBarRef.current) {
+            reloadBarRef.current.style.transform = `scaleX(${progress.toFixed(4)})`;
+            reloadBarRef.current.style.backgroundColor = ready ? '#7da052' : '#e6b85c';
+          }
         },
         onContextLostChange: (lost) => {
           setContextLost(lost);
@@ -173,7 +182,7 @@ export default function App() {
             </div>
 
             <p className="text-sm sm:text-base font-medium text-[#3b392e] max-w-md mb-6 leading-relaxed">
-              Open scrubland proving ground. Drive across rolling dunes, steer the independent turret with your mouse, and toggle gunner optics.
+              Open scrubland proving ground. Drive across rolling dunes, aim the turret, toggle gunner optics, and fire the main gun.
             </p>
 
             <button
@@ -188,16 +197,15 @@ export default function App() {
 
           <div className="flex justify-center">
             <p className="text-xs sm:text-sm font-medium tracking-wide text-[#2d2c24] bg-[#ebe2cd]/75 px-3.5 py-1.5 border border-[#8e8269]/40">
-              WASD Drive · Mouse Aim Turret · Right-Click / V Gunner Sight · P Pause
+              WASD Drive · Mouse Aim · Left-Click Fire · Right-Click / V Gunner Sight · P Pause
             </p>
           </div>
         </div>
       )}
 
-      {/* Active Driving HUD & Center Reticle */}
+      {/* Active Driving & Firing HUD */}
       {phase === 'playing' && (
         <>
-          {/* Subtle optical vignette frame when zoomed in Gunner Sight (no backdrop-filter) */}
           {isGunner && (
             <div
               className="fixed inset-0 z-10 pointer-events-none"
@@ -209,7 +217,7 @@ export default function App() {
             />
           )}
 
-          {/* Simple Center Reticle — visible in both Chase and Gunner Sight camera modes */}
+          {/* Center Reticle — visible in both Chase and Gunner Sight camera modes */}
           <div
             className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none"
             data-testid="center-reticle"
@@ -218,7 +226,6 @@ export default function App() {
           >
             {isGunner ? (
               <svg viewBox="0 0 120 120" className="w-28 h-28 overflow-visible">
-                {/* Outer optic circle */}
                 <circle
                   cx="60"
                   cy="60"
@@ -233,11 +240,10 @@ export default function App() {
                   cy="60"
                   r="48"
                   fill="none"
-                  stroke="#f4ebd4"
+                  stroke={hud.reloadReady ? '#f4ebd4' : '#e6b85c'}
                   strokeOpacity="0.85"
                   strokeWidth="1.1"
                 />
-                {/* Crosshair arms with center gap */}
                 <g stroke="#181a14" strokeOpacity="0.7" strokeWidth="2.8" strokeLinecap="square">
                   <line x1="8" y1="60" x2="48" y2="60" />
                   <line x1="72" y1="60" x2="112" y2="60" />
@@ -250,15 +256,20 @@ export default function App() {
                   <line x1="60" y1="8" x2="60" y2="48" />
                   <line x1="60" y1="72" x2="60" y2="112" />
                 </g>
-                {/* Stadia tick marks */}
                 <g stroke="#f4ebd4" strokeOpacity="0.85" strokeWidth="1.2">
                   <line x1="34" y1="57" x2="34" y2="63" />
                   <line x1="86" y1="57" x2="86" y2="63" />
                   <line x1="57" y1="78" x2="63" y2="78" />
                   <line x1="58" y1="88" x2="62" y2="88" />
                 </g>
-                {/* Center aiming pip */}
-                <circle cx="60" cy="60" r="2.2" fill="#e6b85c" stroke="#181a14" strokeWidth="1" />
+                <circle
+                  cx="60"
+                  cy="60"
+                  r="2.2"
+                  fill={hud.reloadReady ? '#7da052' : '#e6b85c'}
+                  stroke="#181a14"
+                  strokeWidth="1"
+                />
               </svg>
             ) : (
               <svg viewBox="0 0 48 48" className="w-11 h-11 overflow-visible">
@@ -274,7 +285,14 @@ export default function App() {
                   <line x1="24" y1="6" x2="24" y2="17" />
                   <line x1="24" y1="31" x2="24" y2="42" />
                 </g>
-                <circle cx="24" cy="24" r="1.8" fill="#e6b85c" stroke="#181a14" strokeWidth="0.9" />
+                <circle
+                  cx="24"
+                  cy="24"
+                  r="1.9"
+                  fill={hud.reloadReady ? '#7da052' : '#e6b85c'}
+                  stroke="#181a14"
+                  strokeWidth="0.9"
+                />
               </svg>
             )}
           </div>
@@ -379,9 +397,49 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex justify-center">
+            {/* Bottom-center Main Gun Reload Indicator + Control Hint */}
+            <div className="flex flex-col items-center gap-2">
+              <div
+                className="w-64 px-3.5 py-2 bg-[#23251e]/85 border border-[#96896b]/50 text-[#f3ecdc]"
+                data-testid="reload-panel"
+                data-reload-state={hud.reloadReady ? 'ready' : 'reloading'}
+              >
+                <div className="flex items-center justify-between mb-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <svg viewBox="0 0 24 12" className="w-5 h-2.5 shrink-0" aria-hidden="true">
+                      <path
+                        d="M2 3 H15 L22 6 L15 9 H2 Z"
+                        fill={hud.reloadReady ? '#7da052' : '#e6b85c'}
+                      />
+                    </svg>
+                    <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
+                      Main Gun
+                    </span>
+                  </div>
+                  <span
+                    className={`font-display text-xs font-bold tracking-wider uppercase tabular-nums ${
+                      hud.reloadReady ? 'text-[#9ec26f]' : 'text-[#e6b85c]'
+                    }`}
+                    data-testid="reload-status"
+                  >
+                    {hud.reloadReady ? 'Ready' : `Reloading ${hud.reloadRemaining.toFixed(1)}s`}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-[#151712] overflow-hidden">
+                  <div
+                    ref={reloadBarRef}
+                    data-testid="reload-bar"
+                    className="h-full origin-left"
+                    style={{
+                      transform: 'scaleX(1)',
+                      backgroundColor: '#7da052',
+                    }}
+                  />
+                </div>
+              </div>
+
               <p className="text-xs font-medium tracking-wide text-[#f3ecdc]/90 bg-[#23251e]/70 px-3 py-1 border border-[#96896b]/35">
-                WASD Drive · Mouse Aim Turret · Right-Click / V / Shift Gunner Sight · R Reset · P Pause
+                WASD Drive · Mouse Aim · Left-Click Fire · Right-Click / V Gunner Sight · R Reset · P Pause
               </p>
             </div>
           </div>

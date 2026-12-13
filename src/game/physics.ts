@@ -9,9 +9,34 @@ export interface ObstacleCollider {
   x: number;
   z: number;
   radius: number;
+  height?: number;
 }
 
 export type CameraMode = 'chase' | 'gunner';
+
+export interface ReloadState {
+  duration: number;
+  remaining: number;
+}
+
+export interface ShellState {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  maxAge: number;
+}
+
+export interface ShellImpact {
+  x: number;
+  y: number;
+  z: number;
+  hitType: 'terrain' | 'obstacle';
+}
 
 export interface TankState {
   x: number;
@@ -394,4 +419,148 @@ export function stepGunnerCamera(
 export function tankHeadingDegrees(yaw: number): number {
   const deg = ((-yaw * 180) / Math.PI) % 360;
   return Math.round((deg + 360) % 360) % 360;
+}
+
+export const BALLISTICS_PARAMS = {
+  reloadDuration: 3.5, // seconds between shots (3-4s window)
+  muzzleSpeed: 82.0, // m/s initial shell velocity
+  gravity: 14.5, // m/s^2 downward acceleration for slight gravity drop
+  maxFlightTime: 4.5, // seconds before out-of-bounds expiry
+} as const;
+
+export function createInitialReloadState(
+  duration: number = BALLISTICS_PARAMS.reloadDuration,
+): ReloadState {
+  return { duration, remaining: 0 };
+}
+
+export function canFire(reload: ReloadState): boolean {
+  return reload.remaining <= 0.0001;
+}
+
+export function triggerReload(reload: ReloadState): boolean {
+  if (!canFire(reload)) return false;
+  reload.remaining = reload.duration;
+  return true;
+}
+
+/**
+ * Advances reload timer and returns normalized progress [0..1] (1 = ready).
+ * Returns `justFinished = true` on the frame cooldown crosses to 0.
+ */
+export function stepReload(
+  reload: ReloadState,
+  rawDt: number,
+): { ready: boolean; progress: number; remaining: number; justFinished: boolean } {
+  const dt = Math.min(Math.max(rawDt, 0), 0.05);
+  const wasReloading = reload.remaining > 0;
+  if (wasReloading && dt > 0) {
+    reload.remaining = Math.max(0, reload.remaining - dt);
+  }
+  const ready = reload.remaining <= 0.0001;
+  const progress =
+    reload.duration > 0 ? clamp(1 - reload.remaining / reload.duration, 0, 1) : 1;
+  return {
+    ready,
+    progress,
+    remaining: reload.remaining,
+    justFinished: wasReloading && ready,
+  };
+}
+
+export function spawnShell(
+  pool: ShellState[],
+  muzzleX: number,
+  muzzleY: number,
+  muzzleZ: number,
+  dirX: number,
+  dirY: number,
+  dirZ: number,
+  speed: number = BALLISTICS_PARAMS.muzzleSpeed,
+): boolean {
+  const len = Math.hypot(dirX, dirY, dirZ);
+  if (len < 1e-6) return false;
+  const inv = 1 / len;
+  for (let i = 0; i < pool.length; i++) {
+    const s = pool[i];
+    if (!s.active) {
+      s.active = true;
+      s.x = muzzleX;
+      s.y = muzzleY;
+      s.z = muzzleZ;
+      s.vx = dirX * inv * speed;
+      s.vy = dirY * inv * speed;
+      s.vz = dirZ * inv * speed;
+      s.age = 0;
+      s.maxAge = BALLISTICS_PARAMS.maxFlightTime;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Steps all active shells with gravity drop and swept segment checks against
+ * terrain heightfield and obstacle colliders. Returns any impacts this frame.
+ */
+export function stepShells(
+  pool: ShellState[],
+  obstacles: readonly ObstacleCollider[],
+  getHeight: (x: number, z: number) => number,
+  rawDt: number,
+  outImpacts: ShellImpact[] = [],
+): ShellImpact[] {
+  outImpacts.length = 0;
+  const dt = Math.min(Math.max(rawDt, 0), 0.05);
+  if (dt <= 0) return outImpacts;
+
+  const subSteps = 3;
+  const subDt = dt / subSteps;
+
+  for (let i = 0; i < pool.length; i++) {
+    const s = pool[i];
+    if (!s.active) continue;
+
+    s.age += dt;
+    if (s.age >= s.maxAge) {
+      s.active = false;
+      continue;
+    }
+
+    for (let step = 0; step < subSteps; step++) {
+      s.vy -= BALLISTICS_PARAMS.gravity * subDt;
+      s.x += s.vx * subDt;
+      s.y += s.vy * subDt;
+      s.z += s.vz * subDt;
+
+      // 1. Check obstacle collision (bunkers, walls, boulders)
+      let hitObstacle = false;
+      for (let k = 0; k < obstacles.length; k++) {
+        const obs = obstacles[k];
+        const dx = s.x - obs.x;
+        const dz = s.z - obs.z;
+        if (dx * dx + dz * dz <= obs.radius * obs.radius) {
+          const baseY = getHeight(obs.x, obs.z);
+          const topY = baseY + (obs.height ?? 2.6);
+          if (s.y <= topY && s.y >= baseY - 1.0) {
+            s.active = false;
+            outImpacts.push({ x: s.x, y: s.y, z: s.z, hitType: 'obstacle' });
+            hitObstacle = true;
+            break;
+          }
+        }
+      }
+      if (hitObstacle) break;
+
+      // 2. Check terrain impact
+      const groundY = getHeight(s.x, s.z);
+      if (s.y <= groundY) {
+        s.active = false;
+        outImpacts.push({ x: s.x, y: groundY, z: s.z, hitType: 'terrain' });
+        break;
+      }
+    }
+  }
+
+  return outImpacts;
 }

@@ -389,7 +389,7 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
       bermMat,
     );
     group.add(bunker);
-    obstacles.push({ x: b.x, z: b.z, radius: b.colliderR });
+    obstacles.push({ x: b.x, z: b.z, radius: b.colliderR, height: 2.85 });
   }
 
   const wallPlacements = [
@@ -412,8 +412,8 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
     const sinY = Math.sin(w.yaw);
     const offset = w.length * 0.27;
     obstacles.push(
-      { x: w.x - cosY * offset, z: w.z + sinY * offset, radius: 2.3 },
-      { x: w.x + cosY * offset, z: w.z - sinY * offset, radius: 2.3 },
+      { x: w.x - cosY * offset, z: w.z + sinY * offset, radius: 2.3, height: 2.35 },
+      { x: w.x + cosY * offset, z: w.z - sinY * offset, radius: 2.3, height: 2.35 },
     );
   }
 
@@ -485,7 +485,7 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
     rocksMesh.setColorAt(placedRocks, rockPalette[placedRocks % rockPalette.length]);
 
     if (isBoulder) {
-      obstacles.push({ x: rx, z: rz, radius: Math.max(sx, sz) * 0.95 });
+      obstacles.push({ x: rx, z: rz, radius: Math.max(sx, sz) * 0.95, height: sy * 1.25 });
     }
     placedRocks++;
   }

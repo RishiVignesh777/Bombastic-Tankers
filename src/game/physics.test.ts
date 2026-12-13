@@ -7,16 +7,25 @@ import {
   craterMaskAt,
 } from './terrain';
 import {
+  BALLISTICS_PARAMS,
   CAMERA_PARAMS,
+  ShellImpact,
+  ShellState,
   TANK_PARAMS,
   aimAnglesToWorldPoint,
+  canFire,
   createInitialCameraState,
+  createInitialReloadState,
   createInitialTankState,
+  spawnShell,
   stepChaseCamera,
   stepGunnerCamera,
+  stepReload,
+  stepShells,
   stepTankPhysics,
   stepTurretAim,
   tankHeadingDegrees,
+  triggerReload,
 } from './physics';
 
 test('terrain heightfield produces craters and gentle spawn basin', () => {
@@ -119,11 +128,9 @@ test('independent turret tracks world target regardless of hull rotation', () =>
   const flatGround = () => 0;
   const tank = createInitialTankState(flatGround);
 
-  // Target due East (+X = 50, Z = 0): world yaw should be -PI/2
   const aim = aimAnglesToWorldPoint(tank, 50, 2, 0);
   assert.ok(Math.abs(aim.yaw - -Math.PI / 2) < 0.01, 'aiming East yields yaw = -PI/2');
 
-  // Rotate hull left (+Y) while aiming turret East
   for (let i = 0; i < 25; i++) {
     stepTankPhysics(tank, { throttle: 0, steer: 1 }, [], flatGround, 0.05);
     stepTurretAim(tank, aim.yaw, aim.pitch, 0.05);
@@ -150,4 +157,73 @@ test('gunner sight camera zooms FOV and aligns with barrel pose', () => {
   }
   assert.ok(cam.fov < 26, 'gunner camera smoothly zooms to narrow gunner FOV');
   assert.ok(cam.z < 0 && cam.lookZ < -50, 'gunner camera aligns downrange along barrel');
+});
+
+test('reload cooldown enforces 3-4s delay and tracks progress cleanly', () => {
+  const reload = createInitialReloadState(3.5);
+  assert.equal(canFire(reload), true);
+  assert.equal(triggerReload(reload), true);
+  assert.equal(canFire(reload), false);
+  assert.equal(triggerReload(reload), false, 'cannot fire while reloading');
+
+  // Step 1.75s -> halfway reloaded
+  for (let i = 0; i < 35; i++) {
+    stepReload(reload, 0.05);
+  }
+  const mid = stepReload(reload, 0);
+  assert.equal(mid.ready, false);
+  assert.ok(Math.abs(mid.progress - 0.5) < 0.03, 'progress is ~0.5 halfway through reload');
+
+  // Finish remaining 1.75s
+  let finishedOnce = false;
+  for (let i = 0; i < 36; i++) {
+    const res = stepReload(reload, 0.05);
+    if (res.justFinished) finishedOnce = true;
+  }
+  assert.equal(finishedOnce, true, 'justFinished fires when reload completes');
+  assert.equal(canFire(reload), true);
+});
+
+test('fired shell travels with flight time, gravity drop, and impacts terrain or obstacle', () => {
+  const pool: ShellState[] = [
+    { active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, maxAge: 4 },
+    { active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, maxAge: 4 },
+  ];
+  const flatGround = () => 0;
+
+  // Fire shell #1 horizontally at y = 2m along -Z
+  const spawned = spawnShell(pool, 0, 2, -4.8, 0, 0, -1, BALLISTICS_PARAMS.muzzleSpeed);
+  assert.equal(spawned, true);
+
+  const impacts: ShellImpact[] = [];
+  // After 0.05s, shell should still be airborne (not instant hitscan!)
+  stepShells(pool, [], flatGround, 0.05, impacts);
+  assert.equal(pool[0].active, true, 'shell has real flight time and is still airborne');
+  assert.ok(pool[0].vy < 0 && pool[0].y < 2, 'gravity pulls shell downward during flight');
+  assert.equal(impacts.length, 0);
+
+  // Advance until it hits flat terrain
+  let hitTerrain = false;
+  for (let i = 0; i < 40; i++) {
+    stepShells(pool, [], flatGround, 0.05, impacts);
+    if (impacts.some((imp) => imp.hitType === 'terrain')) {
+      hitTerrain = true;
+      break;
+    }
+  }
+  assert.equal(hitTerrain, true, 'shell drops under gravity and impacts terrain');
+  assert.equal(pool[0].active, false, 'shell deactivates on terrain impact');
+
+  // Fire shell #2 into an obstacle collider
+  spawnShell(pool, 0, 1.5, -5, 0, 0, -1, 100);
+  const obstacle = [{ x: 0, z: -20, radius: 3.0, height: 3.0 }];
+  let hitObs = false;
+  for (let i = 0; i < 15; i++) {
+    stepShells(pool, obstacle, flatGround, 0.05, impacts);
+    if (impacts.some((imp) => imp.hitType === 'obstacle')) {
+      hitObs = true;
+      break;
+    }
+  }
+  assert.equal(hitObs, true, 'shell impacts rock/bunker obstacle and disappears');
 });

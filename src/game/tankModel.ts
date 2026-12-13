@@ -2,6 +2,8 @@ import * as THREE from 'three';
 
 const _eyePos = new THREE.Vector3();
 const _lookPos = new THREE.Vector3();
+const _muzzlePos = new THREE.Vector3();
+const _muzzleQuat = new THREE.Quaternion();
 
 export interface PlayerTankRig {
   root: THREE.Group;
@@ -20,11 +22,11 @@ export interface PlayerTankRig {
     roll: number,
     trackDistance: number,
     turnVelocity: number,
+    recoilOffset?: number,
+    flashIntensity?: number,
   ) => void;
-  getGunnerSightPose: (
-    outEye: THREE.Vector3,
-    outLook: THREE.Vector3,
-  ) => void;
+  getGunnerSightPose: (outEye: THREE.Vector3, outLook: THREE.Vector3) => void;
+  getMuzzlePose: (outPos: THREE.Vector3, outDir: THREE.Vector3) => void;
   dispose: () => void;
 }
 
@@ -55,7 +57,7 @@ function createContactShadowTexture(): THREE.CanvasTexture {
 
 /**
  * Builds the composite geometric player tank with an independently rotating
- * turret + elevating barrel assembly and coaxial gunner sight anchors.
+ * turret + elevating/recoiling barrel assembly, muzzle flash, and sight anchors.
  */
 export function buildPlayerTankRig(): PlayerTankRig {
   const root = new THREE.Group();
@@ -73,7 +75,6 @@ export function buildPlayerTankRig(): PlayerTankRig {
   const disposables: Array<{ dispose: () => void }> = [];
   const wheels: THREE.Mesh[] = [];
 
-  // Materials (varied roughness & metalness across armor, rubber treads, and gunmetal)
   const oliveArmorMat = new THREE.MeshStandardMaterial({
     color: '#5a6643',
     roughness: 0.76,
@@ -99,7 +100,20 @@ export function buildPlayerTankRig(): PlayerTankRig {
     roughness: 0.88,
     metalness: 0.08,
   });
-  disposables.push(oliveArmorMat, oliveDarkMat, treadMat, gunmetalMat, dustTrimMat);
+  const flashMat = new THREE.MeshBasicMaterial({
+    color: '#ffcf6e',
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  disposables.push(
+    oliveArmorMat,
+    oliveDarkMat,
+    treadMat,
+    gunmetalMat,
+    dustTrimMat,
+    flashMat,
+  );
 
   // 1. Primary Silhouette: Sloped Lower Armor Hull
   const hullShape = new THREE.Shape();
@@ -210,7 +224,7 @@ export function buildPlayerTankRig(): PlayerTankRig {
   }
   disposables.push(exhaustGeo, mudflapGeo);
 
-  // 4. Independent Turret Housing (child of turretGroup)
+  // 4. Independent Turret Housing
   const turretShape = new THREE.Shape();
   turretShape.moveTo(-0.85, 1.05);
   turretShape.lineTo(0.85, 1.05);
@@ -235,7 +249,6 @@ export function buildPlayerTankRig(): PlayerTankRig {
   turretGroup.add(turretMesh);
   disposables.push(turretGeo);
 
-  // Turret Commander Cupola & Rear Bustle Stowage (rotate with turret)
   const cupolaGeo = new THREE.CylinderGeometry(0.32, 0.36, 0.22, 12);
   const cupola = new THREE.Mesh(cupolaGeo, oliveDarkMat);
   cupola.position.set(-0.36, 1.98, 0.27);
@@ -248,7 +261,6 @@ export function buildPlayerTankRig(): PlayerTankRig {
   bustle.castShadow = true;
   turretGroup.add(bustle);
 
-  // Coaxial gunner sight housing on turret roof
   const sightBoxGeo = new THREE.BoxGeometry(0.24, 0.18, 0.32);
   const sightBox = new THREE.Mesh(sightBoxGeo, gunmetalMat);
   sightBox.position.set(0.32, 1.98, -0.78);
@@ -256,7 +268,7 @@ export function buildPlayerTankRig(): PlayerTankRig {
   turretGroup.add(sightBox);
   disposables.push(cupolaGeo, bustleGeo, sightBoxGeo);
 
-  // 5. Elevating Barrel Assembly (child of turretGroup)
+  // 5. Elevating Barrel Assembly + Recoil Slide Group
   const barrelAssembly = new THREE.Group();
   barrelAssembly.name = 'player-tank-barrel';
   barrelAssembly.position.set(0, 1.56, -1.15);
@@ -268,29 +280,44 @@ export function buildPlayerTankRig(): PlayerTankRig {
   mantlet.castShadow = true;
   barrelAssembly.add(mantlet);
 
+  const recoilGroup = new THREE.Group();
+  barrelAssembly.add(recoilGroup);
+
   const barrelGeo = new THREE.CylinderGeometry(0.088, 0.11, 3.65, 14);
   barrelGeo.rotateX(Math.PI / 2);
   const barrel = new THREE.Mesh(barrelGeo, gunmetalMat);
   barrel.position.set(0, 0.02, -1.85);
   barrel.castShadow = true;
-  barrelAssembly.add(barrel);
+  recoilGroup.add(barrel);
 
   const evacuatorGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.58, 14);
   evacuatorGeo.rotateX(Math.PI / 2);
   const evacuator = new THREE.Mesh(evacuatorGeo, oliveDarkMat);
   evacuator.position.set(0, 0.02, -1.42);
   evacuator.castShadow = true;
-  barrelAssembly.add(evacuator);
+  recoilGroup.add(evacuator);
 
   const muzzleGeo = new THREE.BoxGeometry(0.28, 0.22, 0.36);
   const muzzle = new THREE.Mesh(muzzleGeo, gunmetalMat);
   muzzle.position.set(0, 0.02, -3.68);
   muzzle.castShadow = true;
-  barrelAssembly.add(muzzle);
-  disposables.push(mantletGeo, barrelGeo, evacuatorGeo, muzzleGeo);
+  recoilGroup.add(muzzle);
 
-  // 6. Coaxial Gunner Sight Anchors attached to barrelAssembly
-  // Eye sits slightly above and right of the mantlet so barrel muzzle stays visible near lower edge
+  // Muzzle flash cone + core glow at tip
+  const flashGeo = new THREE.ConeGeometry(0.45, 1.35, 10);
+  flashGeo.rotateX(-Math.PI / 2);
+  const muzzleFlash = new THREE.Mesh(flashGeo, flashMat);
+  muzzleFlash.position.set(0, 0.02, -4.45);
+  muzzleFlash.visible = false;
+  barrelAssembly.add(muzzleFlash);
+  disposables.push(mantletGeo, barrelGeo, evacuatorGeo, muzzleGeo, flashGeo);
+
+  // Muzzle spawn anchor (unchanged by recoil kick so shells fire straight from bore)
+  const muzzleTipAnchor = new THREE.Object3D();
+  muzzleTipAnchor.position.set(0, 0.02, -3.95);
+  barrelAssembly.add(muzzleTipAnchor);
+
+  // 6. Coaxial Gunner Sight Anchors
   const gunnerEyeAnchor = new THREE.Object3D();
   gunnerEyeAnchor.position.set(0.28, 0.42, -0.65);
   barrelAssembly.add(gunnerEyeAnchor);
@@ -331,15 +358,26 @@ export function buildPlayerTankRig(): PlayerTankRig {
       roll,
       trackDistance,
       turnVelocity,
+      recoilOffset = 0,
+      flashIntensity = 0,
     ) {
       root.position.set(x, y, z);
       root.rotation.set(0, yaw, 0);
       chassisGroup.rotation.order = 'YXZ';
       chassisGroup.rotation.set(pitch, 0, roll);
 
-      // Turret rotates independently of hull yaw
       turretGroup.rotation.y = turretWorldYaw - yaw;
       barrelAssembly.rotation.x = barrelPitch;
+      recoilGroup.position.z = recoilOffset;
+
+      if (flashIntensity > 0.02) {
+        muzzleFlash.visible = true;
+        flashMat.opacity = Math.min(1, flashIntensity);
+        const s = 0.7 + flashIntensity * 0.65;
+        muzzleFlash.scale.set(s, s, 0.8 + flashIntensity * 0.6);
+      } else {
+        muzzleFlash.visible = false;
+      }
 
       const baseSpin = -trackDistance / 0.24;
       const diffSpin = turnVelocity * 0.55;
@@ -354,6 +392,13 @@ export function buildPlayerTankRig(): PlayerTankRig {
       gunnerLookAnchor.getWorldPosition(_lookPos);
       outEye.copy(_eyePos);
       outLook.copy(_lookPos);
+    },
+    getMuzzlePose(outPos: THREE.Vector3, outDir: THREE.Vector3) {
+      root.updateMatrixWorld(true);
+      muzzleTipAnchor.getWorldPosition(_muzzlePos);
+      barrelAssembly.getWorldQuaternion(_muzzleQuat);
+      outPos.copy(_muzzlePos);
+      outDir.set(0, 0, -1).applyQuaternion(_muzzleQuat).normalize();
     },
     dispose() {
       for (const d of disposables) d.dispose();

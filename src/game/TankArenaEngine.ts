@@ -3,21 +3,31 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildBattlefieldEnvironment } from './environment';
 import { buildPlayerTankRig } from './tankModel';
 import { TreadDustPool } from './dustPool';
+import { BallisticEffectsPool } from './effectsPool';
+import { tankSound } from './sound';
 import { groundHeightAt } from './terrain';
 import {
+  BALLISTICS_PARAMS,
   CameraMode,
   ChaseCameraState,
+  ReloadState,
+  ShellImpact,
   TANK_PARAMS,
   TankState,
   aimAnglesToWorldPoint,
   createInitialCameraState,
+  createInitialReloadState,
   createInitialTankState,
   normalizeAngle,
+  spawnShell,
   stepChaseCamera,
   stepGunnerCamera,
+  stepReload,
+  stepShells,
   stepTankPhysics,
   stepTurretAim,
   tankHeadingDegrees,
+  triggerReload,
 } from './physics';
 
 export type GamePhase = 'title' | 'playing' | 'paused';
@@ -28,11 +38,14 @@ export interface HudTelemetry {
   turretHeadingDeg: number;
   reverse: boolean;
   cameraMode: CameraMode;
+  reloadReady: boolean;
+  reloadRemaining: number;
 }
 
 export interface EngineCallbacks {
   onPhaseChange: (phase: GamePhase) => void;
   onHudUpdate: (telemetry: HudTelemetry) => void;
+  onReloadBarFrame?: (progress: number, ready: boolean) => void;
   onContextLostChange?: (lost: boolean) => void;
 }
 
@@ -41,6 +54,9 @@ const _mouseNdc = new THREE.Vector2(0, 0);
 const _aimPoint = new THREE.Vector3();
 const _gunnerEye = new THREE.Vector3();
 const _gunnerLook = new THREE.Vector3();
+const _muzzlePos = new THREE.Vector3();
+const _muzzleDir = new THREE.Vector3();
+const _impactsScratch: ShellImpact[] = [];
 
 function detectSoftwareGl(): boolean {
   try {
@@ -57,10 +73,6 @@ function detectSoftwareGl(): boolean {
   }
 }
 
-/**
- * Raymarches the camera cursor ray against the procedural terrain heightfield.
- * Falls back to a distant point along the ray when aiming above the horizon.
- */
 function raymarchCursorToWorld(
   camera: THREE.PerspectiveCamera,
   ndc: THREE.Vector2,
@@ -79,7 +91,6 @@ function raymarchCursorToWorld(
     const y = origin.y + dir.y * t;
     const z = origin.z + dir.z * t;
     if (y <= groundHeightAt(x, z)) {
-      // Binary refine between prevT and t
       let lo = prevT;
       let hi = t;
       for (let b = 0; b < 5; b++) {
@@ -104,7 +115,6 @@ function raymarchCursorToWorld(
     prevT = t;
   }
 
-  // Sky / horizon fallback
   const skyT = 135;
   out.set(
     origin.x + dir.x * skyT,
@@ -114,7 +124,7 @@ function raymarchCursorToWorld(
 }
 
 /**
- * Self-contained Three.js battlefield, independent turret aiming & tank driving engine.
+ * Three.js battlefield, independent turret aiming, main gun ballistics, and driving engine.
  */
 export class TankArenaEngine {
   private readonly container: HTMLElement;
@@ -124,16 +134,19 @@ export class TankArenaEngine {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly muzzleLight: THREE.PointLight;
   private readonly envMap: THREE.Texture;
   private readonly env: ReturnType<typeof buildBattlefieldEnvironment>;
   private readonly tankRig: ReturnType<typeof buildPlayerTankRig>;
   private readonly dustPool: TreadDustPool;
+  private readonly effectsPool: BallisticEffectsPool;
   private readonly skyDome: THREE.Mesh;
 
   private phase: GamePhase = 'title';
   private cameraMode: CameraMode = 'chase';
   private tankState: TankState;
   private camState: ChaseCameraState;
+  private reloadState: ReloadState;
   private readonly keysPressed = new Set<string>();
 
   // Cursor aiming state
@@ -142,6 +155,12 @@ export class TankArenaEngine {
   private gunnerTargetPitch = 0.03;
   private lastPointerX: number | null = null;
   private lastPointerY: number | null = null;
+
+  // Firing juice state
+  private recoilOffset = 0;
+  private flashIntensity = 0;
+  private cameraTrauma = 0;
+  private shakeSeed = 0;
 
   private frameId = 0;
   private isTimerId = false;
@@ -153,6 +172,8 @@ export class TankArenaEngine {
   private lastHudHeading = -999;
   private lastHudTurretHeading = -999;
   private lastHudCameraMode: CameraMode | '' = '';
+  private lastHudReloadReady: boolean | null = null;
+  private lastHudReloadTenths = -1;
 
   private readonly onResizeBound: () => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
@@ -171,7 +192,6 @@ export class TankArenaEngine {
     this.phase = initialPhase;
     this.isSoftwareGl = detectSoftwareGl();
 
-    // 1. Renderer setup with software-WebGL safeguards & ACES Filmic color pipeline
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
@@ -194,13 +214,11 @@ export class TankArenaEngine {
     this.renderer.domElement.setAttribute('data-testid', 'tank-arena-canvas');
     container.appendChild(this.renderer.domElement);
 
-    // 2. Scene, horizon-matched fog, & procedural desert sky dome
     const horizonHex = 0xd7c7a9;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(horizonHex);
     this.scene.fog = new THREE.FogExp2(horizonHex, 0.0054);
 
-    // Procedural Studio Environment Map for metallic gunmetal/armor reflections
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.envMap = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = this.envMap;
@@ -209,10 +227,8 @@ export class TankArenaEngine {
     this.skyDome = this.createSkyDome();
     this.scene.add(this.skyDome);
 
-    // 3. Camera
     this.camera = new THREE.PerspectiveCamera(56, width / height, 0.2, 420);
 
-    // 4. Balanced 3-point warm/cool outdoor desert lighting
     const hemi = new THREE.HemisphereLight(0xb8cde0, 0x8d7654, 0.9);
     hemi.position.set(0, 60, 0);
     this.scene.add(hemi);
@@ -237,7 +253,9 @@ export class TankArenaEngine {
     rimLight.position.set(-40, 22, -45);
     this.scene.add(rimLight);
 
-    // 5. Battlefield terrain, rocks, craters, bunkers, & player tank
+    this.muzzleLight = new THREE.PointLight(0xffbe55, 0, 18, 2);
+    this.scene.add(this.muzzleLight);
+
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.env = buildBattlefieldEnvironment(maxAniso);
     this.scene.add(this.env.group);
@@ -248,16 +266,18 @@ export class TankArenaEngine {
     this.dustPool = new TreadDustPool();
     this.scene.add(this.dustPool.mesh);
 
-    // 6. Initialize tank & camera state
+    this.effectsPool = new BallisticEffectsPool();
+    this.scene.add(this.effectsPool.group);
+
     this.tankState = createInitialTankState(groundHeightAt);
     this.camState = createInitialCameraState(this.tankState);
+    this.reloadState = createInitialReloadState();
     this.syncTankAndCameraImmediate();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
 
-    // 7. Listeners
     this.onResizeBound = this.handleResize.bind(this);
     this.onKeyDownBound = this.handleKeyDown.bind(this);
     this.onKeyUpBound = this.handleKeyUp.bind(this);
@@ -288,6 +308,7 @@ export class TankArenaEngine {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound);
 
     this.emitHud(true);
+    this.callbacks.onReloadBarFrame?.(1, true);
     this.lastTimestamp = performance.now();
     this.scheduleNextFrame(true);
   }
@@ -353,12 +374,10 @@ export class TankArenaEngine {
     this.lastPointerY = null;
 
     if (mode === 'gunner') {
-      // Lock gunner target to current turret pose so view aligns seamlessly without snapping
       this.gunnerTargetYaw = this.tankState.turretWorldYaw;
       this.gunnerTargetPitch = this.tankState.barrelPitch;
       this.chaseAimActive = false;
     } else {
-      // Hold current turret orientation until mouse moves again in chase view
       this.chaseAimActive = false;
     }
     this.emitHud(true);
@@ -372,10 +391,60 @@ export class TankArenaEngine {
     this.gunnerTargetPitch = 0.03;
     this.lastPointerX = null;
     this.lastPointerY = null;
+    this.reloadState = createInitialReloadState();
+    this.recoilOffset = 0;
+    this.flashIntensity = 0;
+    this.cameraTrauma = 0;
+    this.muzzleLight.intensity = 0;
+    this.effectsPool.clearAll();
     this.camState = createInitialCameraState(this.tankState);
     this.clearHeldInputs();
     this.syncTankAndCameraImmediate();
     this.emitHud(true);
+    this.callbacks.onReloadBarFrame?.(1, true);
+  }
+
+  private tryFireMainGun(): void {
+    if (this.phase !== 'playing') return;
+    if (!triggerReload(this.reloadState)) return;
+
+    this.tankRig.updateFromState(
+      this.tankState.x,
+      this.tankState.y,
+      this.tankState.z,
+      this.tankState.yaw,
+      this.tankState.turretWorldYaw,
+      this.tankState.barrelPitch,
+      this.tankState.pitch,
+      this.tankState.roll,
+      this.tankState.trackDistance,
+      this.tankState.angularVelocity,
+      0,
+      0,
+    );
+    this.tankRig.getMuzzlePose(_muzzlePos, _muzzleDir);
+
+    spawnShell(
+      this.effectsPool.shells,
+      _muzzlePos.x,
+      _muzzlePos.y,
+      _muzzlePos.z,
+      _muzzleDir.x,
+      _muzzleDir.y,
+      _muzzleDir.z,
+      BALLISTICS_PARAMS.muzzleSpeed,
+    );
+
+    this.recoilOffset = 0.48;
+    this.flashIntensity = 1.0;
+    this.cameraTrauma = Math.min(1.0, this.cameraTrauma + 0.38);
+    this.muzzleLight.position.copy(_muzzlePos);
+    this.muzzleLight.intensity = 5.0;
+
+    tankSound.playCannonFire();
+    this.effectsPool.syncVisuals(0);
+    this.emitHud(true);
+    this.callbacks.onReloadBarFrame?.(0, false);
   }
 
   private clearHeldInputs(): void {
@@ -402,7 +471,6 @@ export class TankArenaEngine {
       _mouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       this.chaseAimActive = true;
     } else {
-      // Gunner Sight: relative mouse motion slews turret + barrel cleanly
       let dx = 0;
       let dy = 0;
       if (this.lastPointerX !== null && this.lastPointerY !== null) {
@@ -423,7 +491,11 @@ export class TankArenaEngine {
 
   private handleMouseDown(e: MouseEvent): void {
     if (this.phase !== 'playing') return;
-    if (e.button === 2) {
+    if (e.target !== this.renderer.domElement) return;
+
+    if (e.button === 0) {
+      this.tryFireMainGun();
+    } else if (e.button === 2) {
       e.preventDefault();
       this.toggleCameraMode();
     }
@@ -514,6 +586,8 @@ export class TankArenaEngine {
       this.tankState.roll,
       this.tankState.trackDistance,
       this.tankState.angularVelocity,
+      this.recoilOffset,
+      this.flashIntensity,
     );
 
     if (Math.abs(this.camera.fov - this.camState.fov) > 0.05) {
@@ -533,24 +607,32 @@ export class TankArenaEngine {
     const headingDeg = tankHeadingDegrees(this.tankState.yaw);
     const turretHeadingDeg = tankHeadingDegrees(this.tankState.turretWorldYaw);
     const reverse = this.tankState.forwardSpeed < -0.3;
+    const reloadReady = this.reloadState.remaining <= 0.0001;
+    const reloadTenths = Math.ceil(this.reloadState.remaining * 10);
 
     if (
       force ||
       speedKmh !== this.lastHudSpeed ||
       headingDeg !== this.lastHudHeading ||
       turretHeadingDeg !== this.lastHudTurretHeading ||
-      this.cameraMode !== this.lastHudCameraMode
+      this.cameraMode !== this.lastHudCameraMode ||
+      reloadReady !== this.lastHudReloadReady ||
+      reloadTenths !== this.lastHudReloadTenths
     ) {
       this.lastHudSpeed = speedKmh;
       this.lastHudHeading = headingDeg;
       this.lastHudTurretHeading = turretHeadingDeg;
       this.lastHudCameraMode = this.cameraMode;
+      this.lastHudReloadReady = reloadReady;
+      this.lastHudReloadTenths = reloadTenths;
       this.callbacks.onHudUpdate({
         speedKmh,
         headingDeg,
         turretHeadingDeg,
         reverse,
         cameraMode: this.cameraMode,
+        reloadReady,
+        reloadRemaining: reloadTenths / 10,
       });
     }
   }
@@ -561,10 +643,11 @@ export class TankArenaEngine {
     const now = performance.now();
     const rawDt = (now - this.lastTimestamp) / 1000;
     this.lastTimestamp = now;
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    const frameDt = Math.min(Math.max(rawDt, 0.001), 0.22);
+    const dt = Math.min(frameDt, 0.05);
 
     if (this.phase === 'title') {
-      this.titleOrbitAngle += dt * 0.16;
+      this.titleOrbitAngle += frameDt * 0.16;
       const dist = 12.2;
       const cx = this.tankState.x + Math.sin(this.titleOrbitAngle) * dist;
       const cz = this.tankState.z + Math.cos(this.titleOrbitAngle) * dist;
@@ -576,25 +659,76 @@ export class TankArenaEngine {
       this.camera.lookAt(this.tankState.x, this.tankState.y + 1.4, this.tankState.z - 1.5);
     } else if (this.phase === 'playing') {
       const input = this.readControls();
-      stepTankPhysics(this.tankState, input, this.env.obstacles, groundHeightAt, dt);
+      const subSlices = Math.max(1, Math.ceil(frameDt / 0.045));
+      const sliceDt = frameDt / subSlices;
 
-      // Update independent turret + barrel aiming
-      if (this.cameraMode === 'chase') {
-        if (this.chaseAimActive) {
-          raymarchCursorToWorld(this.camera, _mouseNdc, _aimPoint);
-          const desired = aimAnglesToWorldPoint(
-            this.tankState,
-            _aimPoint.x,
-            _aimPoint.y,
-            _aimPoint.z,
-          );
-          stepTurretAim(this.tankState, desired.yaw, desired.pitch, dt);
+      for (let s = 0; s < subSlices; s++) {
+        stepTankPhysics(this.tankState, input, this.env.obstacles, groundHeightAt, sliceDt);
+
+        if (this.cameraMode === 'chase') {
+          if (this.chaseAimActive) {
+            raymarchCursorToWorld(this.camera, _mouseNdc, _aimPoint);
+            const desired = aimAnglesToWorldPoint(
+              this.tankState,
+              _aimPoint.x,
+              _aimPoint.y,
+              _aimPoint.z,
+            );
+            stepTurretAim(this.tankState, desired.yaw, desired.pitch, sliceDt);
+          }
+        } else {
+          stepTurretAim(this.tankState, this.gunnerTargetYaw, this.gunnerTargetPitch, sliceDt);
         }
-      } else {
-        stepTurretAim(this.tankState, this.gunnerTargetYaw, this.gunnerTargetPitch, dt);
+
+        // Step airborne shells and spawn terrain/obstacle impact puffs
+        const impacts = stepShells(
+          this.effectsPool.shells,
+          this.env.obstacles,
+          groundHeightAt,
+          sliceDt,
+          _impactsScratch,
+        );
+        for (let i = 0; i < impacts.length; i++) {
+          this.effectsPool.spawnImpactBurst(impacts[i]);
+        }
       }
 
-      // Sync tank transforms before reading gunner sight world pose
+      // Decay firing recoil, muzzle flash, and camera trauma
+      if (this.recoilOffset > 0.001) {
+        this.recoilOffset *= Math.exp(-7.5 * frameDt);
+      } else {
+        this.recoilOffset = 0;
+      }
+
+      if (this.flashIntensity > 0.01) {
+        this.flashIntensity = Math.max(0, this.flashIntensity - frameDt * 11.5);
+        this.muzzleLight.intensity = this.flashIntensity * 5.0;
+      } else {
+        this.flashIntensity = 0;
+        this.muzzleLight.intensity = 0;
+      }
+
+      if (this.cameraTrauma > 0) {
+        this.cameraTrauma = Math.max(0, this.cameraTrauma - frameDt * 1.9);
+      }
+
+      // Step reload timer in real wall-clock time (sub-sliced to avoid clamping bias)
+      let reloadJustFinished = false;
+      let reloadProgress = 1;
+      let reloadReady = true;
+      for (let s = 0; s < subSlices; s++) {
+        const reloadRes = stepReload(this.reloadState, sliceDt);
+        if (reloadRes.justFinished) reloadJustFinished = true;
+        reloadProgress = reloadRes.progress;
+        reloadReady = reloadRes.ready;
+      }
+      if (reloadJustFinished) {
+        tankSound.playReloadReady();
+      }
+      this.callbacks.onReloadBarFrame?.(reloadProgress, reloadReady);
+
+      this.effectsPool.syncVisuals(frameDt);
+
       this.tankRig.updateFromState(
         this.tankState.x,
         this.tankState.y,
@@ -606,6 +740,8 @@ export class TankArenaEngine {
         this.tankState.roll,
         this.tankState.trackDistance,
         this.tankState.angularVelocity,
+        this.recoilOffset,
+        this.flashIntensity,
       );
 
       if (this.cameraMode === 'chase') {
@@ -625,7 +761,7 @@ export class TankArenaEngine {
       }
 
       this.dustPool.update(
-        dt,
+        frameDt,
         this.tankState.x,
         this.tankState.y,
         this.tankState.z,
@@ -638,15 +774,34 @@ export class TankArenaEngine {
         this.camera.fov = this.camState.fov;
         this.camera.updateProjectionMatrix();
       }
-      this.camera.position.set(this.camState.x, this.camState.y, this.camState.z);
-      this.camera.lookAt(this.camState.lookX, this.camState.lookY, this.camState.lookZ);
+
+      // Apply subtle trauma * trauma camera shake on firing
+      let shakeX = 0;
+      let shakeY = 0;
+      if (this.cameraTrauma > 0.001) {
+        this.shakeSeed += dt * 42;
+        const mag = this.cameraTrauma * this.cameraTrauma * (this.cameraMode === 'gunner' ? 0.045 : 0.14);
+        shakeX = Math.sin(this.shakeSeed * 1.7) * mag;
+        shakeY = Math.cos(this.shakeSeed * 2.3) * mag;
+      }
+
+      this.camera.position.set(
+        this.camState.x + shakeX,
+        this.camState.y + shakeY,
+        this.camState.z,
+      );
+      this.camera.lookAt(
+        this.camState.lookX + shakeX * 0.5,
+        this.camState.lookY + shakeY * 0.5,
+        this.camState.lookZ,
+      );
 
       this.sunLight.position.set(this.tankState.x + 48, 56, this.tankState.z + 36);
       this.sunLight.target.position.set(this.tankState.x, this.tankState.y, this.tankState.z);
       this.sunLight.target.updateMatrixWorld();
 
-      this.hudEmitAccum += dt;
-      if (this.hudEmitAccum >= 0.1) {
+      this.hudEmitAccum += frameDt;
+      if (this.hudEmitAccum >= 0.08) {
         this.hudEmitAccum = 0;
         this.emitHud(false);
       }
@@ -724,6 +879,7 @@ export class TankArenaEngine {
     this.env.dispose();
     this.tankRig.dispose();
     this.dustPool.dispose();
+    this.effectsPool.dispose();
     this.skyDome.geometry.dispose();
     (this.skyDome.material as THREE.Material).dispose();
     this.envMap.dispose();
