@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildBattlefieldEnvironment } from './environment';
 import { buildPlayerTankRig } from './tankModel';
-import { PracticeTargetRig, buildPracticeTargetRig } from './practiceTarget';
+import { EnemyTankRig, buildEnemyTankRig } from './enemyTank';
 import { TreadDustPool } from './dustPool';
 import { BallisticEffectsPool } from './effectsPool';
 import { tankSound } from './sound';
@@ -12,20 +12,21 @@ import {
   BALLISTICS_PARAMS,
   CameraMode,
   ChaseCameraState,
+  EnemyTankState,
   ObstacleCollider,
-  PracticeTargetState,
   ReloadState,
   ShellImpact,
   TANK_PARAMS,
   TankState,
   aimAnglesToWorldPoint,
+  createEnemyTanks,
   createInitialCameraState,
   createInitialReloadState,
   createInitialTankState,
-  createPracticeTargets,
   normalizeAngle,
   spawnShell,
   stepChaseCamera,
+  stepEnemyAI,
   stepGunnerCamera,
   stepReload,
   stepShells,
@@ -35,14 +36,17 @@ import {
   triggerReload,
 } from './physics';
 
-export type GamePhase = 'title' | 'playing' | 'paused';
+export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+export type GameOutcome = 'victory' | 'defeat' | null;
 
-export interface TargetHudInfo {
+export interface EnemyHudInfo {
   id: string;
   label: string;
   hp: number;
   maxHp: number;
   destroyed: boolean;
+  aiMode: 'patrol' | 'engage';
+  telegraphing: boolean;
   lastHitArc: ArmorArc | null;
   lastHitDamage: number;
   hitCalloutVisible: boolean;
@@ -54,6 +58,7 @@ export interface TargetScreenProjection {
   xPx: number;
   yPx: number;
   opacity: number;
+  zIndex: number;
 }
 
 export interface HudTelemetry {
@@ -66,7 +71,16 @@ export interface HudTelemetry {
   reloadRemaining: number;
   playerHp: number;
   playerMaxHp: number;
-  targets: TargetHudInfo[];
+  playerHitArc: ArmorArc | null;
+  playerHitDamage: number;
+  playerHitVisible: boolean;
+  playerHitFlash: boolean;
+  enemiesRemaining: number;
+  enemiesTotal: number;
+  elapsedSec: number;
+  damageTaken: number;
+  gameOutcome: GameOutcome;
+  enemies: EnemyHudInfo[];
 }
 
 export interface EngineCallbacks {
@@ -101,17 +115,18 @@ function isSoftwareRenderer(gl: WebGLRenderingContext | WebGL2RenderingContext):
 function raymarchCursorToWorld(
   camera: THREE.PerspectiveCamera,
   ndc: THREE.Vector2,
-  targets: readonly PracticeTargetState[],
+  enemies: readonly EnemyTankState[],
   out: THREE.Vector3,
 ): void {
   _raycaster.setFromCamera(ndc, camera);
   const origin = _raycaster.ray.origin;
   const dir = _raycaster.ray.direction;
 
-  // Check practice target bounding spheres first so cursor locks directly onto target armor
+  // Check live enemy tank bounding spheres first so cursor locks directly onto armor
   let bestTargetT = Infinity;
-  for (let i = 0; i < targets.length; i++) {
-    const t = targets[i];
+  for (let i = 0; i < enemies.length; i++) {
+    const t = enemies[i];
+    if (t.destroyed) continue;
     const cx = t.x;
     const cy = t.y + 1.25;
     const cz = t.z;
@@ -119,7 +134,7 @@ function raymarchCursorToWorld(
     const ocY = origin.y - cy;
     const ocZ = origin.z - cz;
     const b = ocX * dir.x + ocY * dir.y + ocZ * dir.z;
-    const r = 2.35;
+    const r = 2.4;
     const c = ocX * ocX + ocY * ocY + ocZ * ocZ - r * r;
     const disc = b * b - c;
     if (disc >= 0) {
@@ -182,7 +197,7 @@ function raymarchCursorToWorld(
 
 /**
  * Three.js battlefield, independent turret aiming, main gun ballistics,
- * armor/directional damage, and driving engine.
+ * AI enemy tanks (patrol, detect, engage, spread fire, reposition), and armor combat.
  */
 export class TankArenaEngine {
   private readonly container: HTMLElement;
@@ -196,8 +211,10 @@ export class TankArenaEngine {
   private readonly envMap: THREE.Texture | null;
   private readonly env: ReturnType<typeof buildBattlefieldEnvironment>;
   private readonly tankRig: ReturnType<typeof buildPlayerTankRig>;
-  private readonly targetRigs: PracticeTargetRig[];
+  private readonly enemyRigs: EnemyTankRig[];
   private readonly drivingObstacles: ObstacleCollider[];
+  private readonly enemyObstaclesScratch: ObstacleCollider[];
+  private readonly staticObstacleCount: number;
   private readonly dustPool: TreadDustPool;
   private readonly effectsPool: BallisticEffectsPool;
   private readonly skyDome: THREE.Mesh;
@@ -205,7 +222,7 @@ export class TankArenaEngine {
   private phase: GamePhase = 'title';
   private cameraMode: CameraMode = 'chase';
   private tankState: TankState;
-  private practiceTargets: PracticeTargetState[];
+  private enemyTanks: EnemyTankState[];
   private camState: ChaseCameraState;
   private reloadState: ReloadState;
   private readonly keysPressed = new Set<string>();
@@ -217,12 +234,17 @@ export class TankArenaEngine {
   private lastPointerX: number | null = null;
   private lastPointerY: number | null = null;
 
-  // Firing & destruction juice state
+  // Firing, combat & outcome state
   private recoilOffset = 0;
   private flashIntensity = 0;
   private cameraTrauma = 0;
   private shakeSeed = 0;
   private hitstopTimer = 0;
+  private elapsedSec = 0;
+  private damageTaken = 0;
+  private gameOutcome: GameOutcome = null;
+  private pendingOutcome: GameOutcome = null;
+  private outcomeDelayTimer = 0;
 
   private frameId = 0;
   private isTimerId = false;
@@ -238,7 +260,9 @@ export class TankArenaEngine {
   private lastHudReloadReady: boolean | null = null;
   private lastHudReloadTenths = -1;
   private lastHudPlayerHp = -1;
-  private lastTargetSig = '';
+  private lastPlayerHitSig = '';
+  private lastOutcomeSig = '';
+  private lastEnemySig = '';
 
   private readonly onResizeBound: () => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
@@ -331,25 +355,37 @@ export class TankArenaEngine {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.env = buildBattlefieldEnvironment(maxAniso);
     this.scene.add(this.env.group);
+    this.staticObstacleCount = this.env.obstacles.length;
 
     this.tankRig = buildPlayerTankRig();
     this.scene.add(this.tankRig.root);
 
-    this.practiceTargets = createPracticeTargets(groundHeightAt);
-    this.targetRigs = this.practiceTargets.map((target, idx) => {
-      const rig = buildPracticeTargetRig(idx % 2 === 0 ? 1 : -1);
-      rig.syncFromState(target);
+    this.enemyTanks = createEnemyTanks(groundHeightAt);
+    this.enemyRigs = this.enemyTanks.map((enemy, idx) => {
+      const rig = buildEnemyTankRig(idx % 2 === 0 ? 1 : -1);
+      rig.syncFromState(enemy);
       this.scene.add(rig.root);
       return rig;
     });
 
     this.drivingObstacles = [
       ...this.env.obstacles,
-      ...this.practiceTargets.map((t) => ({
-        x: t.x,
-        z: t.z,
-        radius: t.radius,
-        height: t.height,
+      ...this.enemyTanks.map((e) => ({
+        x: e.x,
+        z: e.z,
+        radius: e.radius,
+        height: e.height,
+      })),
+    ];
+
+    // Pre-allocate scratch collider list for AI tanks (static obstacles + player + other enemies)
+    this.enemyObstaclesScratch = [
+      ...this.env.obstacles,
+      ...Array.from({ length: this.enemyTanks.length }, () => ({
+        x: 0,
+        z: 0,
+        radius: 2.5,
+        height: 2.4,
       })),
     ];
 
@@ -443,6 +479,36 @@ export class TankArenaEngine {
     return mesh;
   }
 
+  private syncPlayerDrivingObstacles(): void {
+    for (let i = 0; i < this.enemyTanks.length; i++) {
+      const e = this.enemyTanks[i];
+      const slot = this.drivingObstacles[this.staticObstacleCount + i];
+      slot.x = e.x;
+      slot.z = e.z;
+      slot.radius = e.radius;
+      slot.height = e.height;
+    }
+  }
+
+  private fillEnemyObstaclesScratch(selfIdx: number): void {
+    let cursor = this.staticObstacleCount;
+    const playerSlot = this.enemyObstaclesScratch[cursor++];
+    playerSlot.x = this.tankState.x;
+    playerSlot.z = this.tankState.z;
+    playerSlot.radius = TANK_PARAMS.collisionRadius;
+    playerSlot.height = this.tankState.height;
+
+    for (let i = 0; i < this.enemyTanks.length; i++) {
+      if (i === selfIdx) continue;
+      const other = this.enemyTanks[i];
+      const slot = this.enemyObstaclesScratch[cursor++];
+      slot.x = other.x;
+      slot.z = other.z;
+      slot.radius = other.radius;
+      slot.height = other.height;
+    }
+  }
+
   public setPhase(next: GamePhase): void {
     if (this.phase === next) return;
     this.phase = next;
@@ -483,10 +549,11 @@ export class TankArenaEngine {
 
   public resetTank(): void {
     this.tankState = createInitialTankState(groundHeightAt);
-    this.practiceTargets = createPracticeTargets(groundHeightAt);
-    for (let i = 0; i < this.practiceTargets.length; i++) {
-      this.targetRigs[i].syncFromState(this.practiceTargets[i]);
+    this.enemyTanks = createEnemyTanks(groundHeightAt);
+    for (let i = 0; i < this.enemyTanks.length; i++) {
+      this.enemyRigs[i].syncFromState(this.enemyTanks[i]);
     }
+    this.syncPlayerDrivingObstacles();
     this.cameraMode = 'chase';
     this.chaseAimActive = false;
     this.gunnerTargetYaw = 0;
@@ -498,18 +565,26 @@ export class TankArenaEngine {
     this.flashIntensity = 0;
     this.cameraTrauma = 0;
     this.hitstopTimer = 0;
+    this.elapsedSec = 0;
+    this.damageTaken = 0;
+    this.gameOutcome = null;
+    this.pendingOutcome = null;
+    this.outcomeDelayTimer = 0;
     this.muzzleLight.intensity = 0;
     this.effectsPool.clearAll();
     this.camState = createInitialCameraState(this.tankState);
     this.clearHeldInputs();
     this.syncTankAndCameraImmediate();
+    if (this.phase !== 'title') {
+      this.setPhase('playing');
+    }
     this.emitHud(true);
     this.emitTargetProjections();
     this.callbacks.onReloadBarFrame?.(1, true);
   }
 
   private tryFireMainGun(): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' || this.tankState.destroyed) return;
     if (!triggerReload(this.reloadState)) return;
 
     this.tankRig.updateFromState(
@@ -537,6 +612,8 @@ export class TankArenaEngine {
       _muzzleDir.y,
       _muzzleDir.z,
       BALLISTICS_PARAMS.muzzleSpeed,
+      'player',
+      'player',
     );
 
     this.recoilOffset = 0.48;
@@ -639,6 +716,13 @@ export class TankArenaEngine {
       return;
     }
 
+    if (this.phase === 'gameover') {
+      if (code === 'Enter' || code === 'Space' || code === 'KeyR') {
+        this.resetTank();
+      }
+      return;
+    }
+
     if (code === 'Escape' || code === 'KeyP') {
       if (!e.repeat) {
         this.setPhase(this.phase === 'playing' ? 'paused' : 'playing');
@@ -667,6 +751,9 @@ export class TankArenaEngine {
   }
 
   private readControls(): { throttle: number; steer: number } {
+    if (this.tankState.destroyed) {
+      return { throttle: 0, steer: 0 };
+    }
     const up = this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp');
     const down = this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown');
     const left = this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft');
@@ -712,30 +799,35 @@ export class TankArenaEngine {
     const height = Math.max(1, this.container.clientHeight || window.innerHeight);
 
     this.camera.updateMatrixWorld();
-    const out: TargetScreenProjection[] = this.practiceTargets.map((t) => {
-      _projVec.set(t.x, t.y + 3.05, t.z).project(this.camera);
+    const out: TargetScreenProjection[] = this.enemyTanks.map((e) => {
+      const dist = Math.hypot(e.x - this.tankState.x, e.z - this.tankState.z);
+      _projVec.set(e.x, e.y + 3.05, e.z).project(this.camera);
       const inDepth = _projVec.z >= -1 && _projVec.z <= 1;
       const inViewport =
-        _projVec.x >= -0.96 &&
-        _projVec.x <= 0.96 &&
+        _projVec.x >= -0.95 &&
+        _projVec.x <= 0.95 &&
         _projVec.y >= -0.9 &&
         _projVec.y <= 0.92;
-      const visible = inDepth && inViewport;
+      const withinHudRange = dist <= 54 || e.aiMode === 'engage' || e.hitCalloutTimer > 0;
+      const visible = inDepth && inViewport && withinHudRange;
       const xPx = (_projVec.x * 0.5 + 0.5) * width;
       const yPx = (-_projVec.y * 0.5 + 0.5) * height;
 
       let opacity = 1;
       if (!visible) {
         opacity = 0;
-      } else if (t.destroyed) {
-        opacity = THREE.MathUtils.clamp(t.hitCalloutTimer / 0.65, 0, 1);
+      } else if (e.destroyed) {
+        opacity = THREE.MathUtils.clamp(e.hitCalloutTimer / 0.65, 0, 1);
+      } else if (dist > 44 && e.aiMode === 'patrol' && e.hitCalloutTimer <= 0) {
+        opacity = THREE.MathUtils.clamp(1 - (dist - 44) / 10, 0.2, 1);
       }
       return {
-        id: t.id,
+        id: e.id,
         visible: visible && opacity > 0.02,
         xPx,
         yPx,
         opacity,
+        zIndex: Math.max(1, 300 - Math.round(dist)),
       };
     });
 
@@ -751,12 +843,19 @@ export class TankArenaEngine {
     const reloadTenths = Math.ceil(this.reloadState.remaining * 10);
     const playerHp = Math.round(this.tankState.hp);
     const playerMaxHp = Math.round(this.tankState.maxHp);
+    const playerHitVisible = this.tankState.hitCalloutTimer > 0;
+    const playerHitFlash = this.tankState.hitFlashTimer > 0;
+    const playerHitSig = `${this.tankState.lastHitArc ?? ''}:${this.tankState.lastHitDamage}:${playerHitVisible ? 1 : 0}:${playerHitFlash ? 1 : 0}`;
+    const outcomeSig = `${this.gameOutcome ?? ''}:${Math.floor(this.elapsedSec)}`;
 
-    let targetSig = '';
-    for (let i = 0; i < this.practiceTargets.length; i++) {
-      const t = this.practiceTargets[i];
-      const calloutVis = t.hitCalloutTimer > 0 ? 1 : 0;
-      targetSig += `${t.id}:${t.hp}:${t.destroyed ? 1 : 0}:${t.lastHitArc ?? ''}:${t.lastHitDamage}:${calloutVis}|`;
+    let enemiesRemaining = 0;
+    let enemySig = '';
+    for (let i = 0; i < this.enemyTanks.length; i++) {
+      const e = this.enemyTanks[i];
+      if (!e.destroyed) enemiesRemaining++;
+      const calloutVis = e.hitCalloutTimer > 0 ? 1 : 0;
+      const tele = e.telegraphTimer > 0 && !e.destroyed ? 1 : 0;
+      enemySig += `${e.id}:${e.hp}:${e.destroyed ? 1 : 0}:${e.aiMode}:${tele}:${e.lastHitArc ?? ''}:${e.lastHitDamage}:${calloutVis}|`;
     }
 
     if (
@@ -768,7 +867,9 @@ export class TankArenaEngine {
       reloadReady !== this.lastHudReloadReady ||
       reloadTenths !== this.lastHudReloadTenths ||
       playerHp !== this.lastHudPlayerHp ||
-      targetSig !== this.lastTargetSig
+      playerHitSig !== this.lastPlayerHitSig ||
+      outcomeSig !== this.lastOutcomeSig ||
+      enemySig !== this.lastEnemySig
     ) {
       this.lastHudSpeed = speedKmh;
       this.lastHudHeading = headingDeg;
@@ -777,17 +878,21 @@ export class TankArenaEngine {
       this.lastHudReloadReady = reloadReady;
       this.lastHudReloadTenths = reloadTenths;
       this.lastHudPlayerHp = playerHp;
-      this.lastTargetSig = targetSig;
+      this.lastPlayerHitSig = playerHitSig;
+      this.lastOutcomeSig = outcomeSig;
+      this.lastEnemySig = enemySig;
 
-      const targets: TargetHudInfo[] = this.practiceTargets.map((t) => ({
-        id: t.id,
-        label: t.label,
-        hp: t.hp,
-        maxHp: t.maxHp,
-        destroyed: t.destroyed,
-        lastHitArc: t.lastHitArc,
-        lastHitDamage: t.lastHitDamage,
-        hitCalloutVisible: t.hitCalloutTimer > 0,
+      const enemies: EnemyHudInfo[] = this.enemyTanks.map((e) => ({
+        id: e.id,
+        label: e.label,
+        hp: e.hp,
+        maxHp: e.maxHp,
+        destroyed: e.destroyed,
+        aiMode: e.aiMode,
+        telegraphing: e.telegraphTimer > 0 && !e.destroyed,
+        lastHitArc: e.lastHitArc,
+        lastHitDamage: e.lastHitDamage,
+        hitCalloutVisible: e.hitCalloutTimer > 0,
       }));
 
       this.callbacks.onHudUpdate({
@@ -800,7 +905,16 @@ export class TankArenaEngine {
         reloadRemaining: reloadTenths / 10,
         playerHp,
         playerMaxHp,
-        targets,
+        playerHitArc: this.tankState.lastHitArc,
+        playerHitDamage: this.tankState.lastHitDamage,
+        playerHitVisible,
+        playerHitFlash,
+        enemiesRemaining,
+        enemiesTotal: this.enemyTanks.length,
+        elapsedSec: this.elapsedSec,
+        damageTaken: this.damageTaken,
+        gameOutcome: this.gameOutcome,
+        enemies,
       });
     }
   }
@@ -834,12 +948,16 @@ export class TankArenaEngine {
       if (this.hitstopTimer > 0) {
         this.hitstopTimer = Math.max(0, this.hitstopTimer - frameDt);
       } else {
+        if (this.pendingOutcome === null) {
+          this.elapsedSec += frameDt;
+        }
         const input = this.readControls();
         const subSlices = Math.max(1, Math.ceil(frameDt / 0.045));
         const sliceDt = frameDt / subSlices;
 
-        let targetStateChanged = false;
+        let combatStateChanged = false;
         for (let s = 0; s < subSlices; s++) {
+          this.syncPlayerDrivingObstacles();
           stepTankPhysics(
             this.tankState,
             input,
@@ -848,86 +966,200 @@ export class TankArenaEngine {
             sliceDt,
           );
 
-          if (this.cameraMode === 'chase') {
-            if (this.chaseAimActive) {
-              raymarchCursorToWorld(
-                this.camera,
-                _mouseNdc,
-                this.practiceTargets,
-                _aimPoint,
-              );
-              const desired = aimAnglesToWorldPoint(
+          if (!this.tankState.destroyed) {
+            if (this.cameraMode === 'chase') {
+              if (this.chaseAimActive) {
+                raymarchCursorToWorld(
+                  this.camera,
+                  _mouseNdc,
+                  this.enemyTanks,
+                  _aimPoint,
+                );
+                const aimDist = Math.hypot(
+                  _aimPoint.x - this.tankState.x,
+                  _aimPoint.z - this.tankState.z,
+                );
+                const flightT = aimDist / BALLISTICS_PARAMS.muzzleSpeed;
+                const gravComp = 0.5 * BALLISTICS_PARAMS.gravity * flightT * flightT;
+                const desired = aimAnglesToWorldPoint(
+                  this.tankState,
+                  _aimPoint.x,
+                  _aimPoint.y + gravComp,
+                  _aimPoint.z,
+                );
+                stepTurretAim(this.tankState, desired.yaw, desired.pitch, sliceDt);
+              }
+            } else {
+              stepTurretAim(
                 this.tankState,
-                _aimPoint.x,
-                _aimPoint.y,
-                _aimPoint.z,
+                this.gunnerTargetYaw,
+                this.gunnerTargetPitch,
+                sliceDt,
               );
-              stepTurretAim(this.tankState, desired.yaw, desired.pitch, sliceDt);
             }
-          } else {
-            stepTurretAim(
-              this.tankState,
-              this.gunnerTargetYaw,
-              this.gunnerTargetPitch,
-              sliceDt,
-            );
           }
 
-          // Step airborne shells against practice targets, obstacles, and terrain
+          // Step AI enemy tanks (patrol, detect, engage, reposition, turret track, fire with spread)
+          for (let eIdx = 0; eIdx < this.enemyTanks.length; eIdx++) {
+            const enemy = this.enemyTanks[eIdx];
+            if (enemy.destroyed) continue;
+            const prevMode = enemy.aiMode;
+            this.fillEnemyObstaclesScratch(eIdx);
+            const aiRes = stepEnemyAI(
+              enemy,
+              this.tankState,
+              this.enemyObstaclesScratch,
+              groundHeightAt,
+              sliceDt,
+            );
+            if (enemy.aiMode !== prevMode || aiRes.telegraphStarted) {
+              combatStateChanged = true;
+            }
+            if (aiRes.shouldFire) {
+              this.enemyRigs[eIdx].syncFromState(enemy);
+              this.enemyRigs[eIdx].getMuzzlePose(_muzzlePos, _muzzleDir);
+              const cosP = Math.cos(aiRes.firePitch);
+              const dirX = -Math.sin(aiRes.fireYaw) * cosP;
+              const dirY = Math.sin(aiRes.firePitch);
+              const dirZ = -Math.cos(aiRes.fireYaw) * cosP;
+
+              spawnShell(
+                this.effectsPool.shells,
+                _muzzlePos.x,
+                _muzzlePos.y,
+                _muzzlePos.z,
+                dirX,
+                dirY,
+                dirZ,
+                BALLISTICS_PARAMS.muzzleSpeed,
+                'enemy',
+                enemy.id,
+              );
+              enemy.recoilOffset = 0.45;
+              enemy.flashIntensity = 1.0;
+              tankSound.playEnemyFire(
+                Math.hypot(enemy.x - this.tankState.x, enemy.z - this.tankState.z),
+              );
+              combatStateChanged = true;
+            }
+          }
+
+          // Step airborne shells against enemy tanks, player tank, obstacles, and terrain
           const impacts = stepShells(
             this.effectsPool.shells,
             this.env.obstacles,
             groundHeightAt,
             sliceDt,
             _impactsScratch,
-            this.practiceTargets,
+            this.enemyTanks,
+            this.tankState,
           );
           for (let i = 0; i < impacts.length; i++) {
             const impact = impacts[i];
             this.effectsPool.spawnImpactBurst(impact);
-            if (impact.hitType === 'target' && impact.hitArc) {
-              targetStateChanged = true;
+            if (impact.hitType === 'enemy' && impact.hitArc) {
+              combatStateChanged = true;
               tankSound.playTargetHit(impact.hitArc);
               this.cameraTrauma = Math.min(
                 1.0,
                 this.cameraTrauma + (impact.hitArc === 'rear' ? 0.34 : 0.2),
               );
               if (impact.justDestroyed && impact.targetId) {
-                const hitTarget = this.practiceTargets.find(
+                const hitEnemy = this.enemyTanks.find(
                   (t) => t.id === impact.targetId,
                 );
-                if (hitTarget) {
-                  hitTarget.hitCalloutTimer = 2.4;
+                if (hitEnemy) {
+                  hitEnemy.hitCalloutTimer = 2.4;
                   this.effectsPool.spawnDestroyBurst(
-                    hitTarget.x,
-                    hitTarget.y,
-                    hitTarget.z,
+                    hitEnemy.x,
+                    hitEnemy.y,
+                    hitEnemy.z,
                   );
                 }
                 tankSound.playTargetDestroy();
                 this.hitstopTimer = 0.04;
                 this.cameraTrauma = Math.min(1.0, this.cameraTrauma + 0.55);
               }
+            } else if (impact.hitType === 'player' && impact.hitArc) {
+              combatStateChanged = true;
+              this.damageTaken += impact.damage ?? 0;
+              tankSound.playPlayerHit(impact.hitArc);
+              this.cameraTrauma = Math.min(
+                1.0,
+                this.cameraTrauma + (impact.hitArc === 'rear' ? 0.65 : 0.42),
+              );
+              if (impact.justDestroyed) {
+                this.effectsPool.spawnDestroyBurst(
+                  this.tankState.x,
+                  this.tankState.y,
+                  this.tankState.z,
+                );
+                tankSound.playTargetDestroy();
+                this.hitstopTimer = 0.05;
+              }
             }
           }
         }
 
-        // Update practice target hit flash, callout decay & KO animation
-        for (let i = 0; i < this.practiceTargets.length; i++) {
-          const t = this.practiceTargets[i];
-          if (t.hitFlashTimer > 0) {
-            t.hitFlashTimer = Math.max(0, t.hitFlashTimer - frameDt);
-          }
-          if (t.hitCalloutTimer > 0) {
-            t.hitCalloutTimer = Math.max(0, t.hitCalloutTimer - frameDt);
-          }
-          if (t.destroyed && t.koProgress < 1) {
-            t.koProgress = Math.min(1, t.koProgress + frameDt / 0.42);
-          }
-          this.targetRigs[i].syncFromState(t);
+        // Update player hit flash & callout timers
+        if (this.tankState.hitFlashTimer > 0) {
+          this.tankState.hitFlashTimer = Math.max(0, this.tankState.hitFlashTimer - frameDt);
+        }
+        if (this.tankState.hitCalloutTimer > 0) {
+          this.tankState.hitCalloutTimer = Math.max(0, this.tankState.hitCalloutTimer - frameDt);
         }
 
-        // Decay firing recoil, muzzle flash, and camera trauma
+        // Update enemy hit flashes, recoil, muzzle flash, callout decay & KO animation
+        let allEnemiesDestroyed = true;
+        for (let i = 0; i < this.enemyTanks.length; i++) {
+          const e = this.enemyTanks[i];
+          if (!e.destroyed) allEnemiesDestroyed = false;
+          if (e.hitFlashTimer > 0) {
+            e.hitFlashTimer = Math.max(0, e.hitFlashTimer - frameDt);
+          }
+          if (e.hitCalloutTimer > 0) {
+            e.hitCalloutTimer = Math.max(0, e.hitCalloutTimer - frameDt);
+          }
+          if (e.recoilOffset > 0.001) {
+            e.recoilOffset *= Math.exp(-7.5 * frameDt);
+          } else {
+            e.recoilOffset = 0;
+          }
+          if (e.flashIntensity > 0.01) {
+            e.flashIntensity = Math.max(0, e.flashIntensity - frameDt * 11.5);
+          } else {
+            e.flashIntensity = 0;
+          }
+          if (e.destroyed && e.koProgress < 1) {
+            e.koProgress = Math.min(1, e.koProgress + frameDt / 0.45);
+          }
+          this.enemyRigs[i].syncFromState(e);
+        }
+
+        // Check victory / defeat transition with a brief impact beat
+        if (this.pendingOutcome === null) {
+          if (this.tankState.destroyed) {
+            this.pendingOutcome = 'defeat';
+            this.outcomeDelayTimer = 0.68;
+          } else if (allEnemiesDestroyed) {
+            this.pendingOutcome = 'victory';
+            this.outcomeDelayTimer = 0.68;
+          }
+        } else {
+          this.outcomeDelayTimer = Math.max(0, this.outcomeDelayTimer - frameDt);
+          if (this.outcomeDelayTimer === 0) {
+            this.gameOutcome = this.pendingOutcome;
+            if (this.gameOutcome === 'victory') {
+              tankSound.playVictoryFanfare();
+            } else {
+              tankSound.playDefeatSting();
+            }
+            this.emitHud(true);
+            this.setPhase('gameover');
+          }
+        }
+
+        // Decay player firing recoil, muzzle flash, and camera trauma
         if (this.recoilOffset > 0.001) {
           this.recoilOffset *= Math.exp(-7.5 * frameDt);
         } else {
@@ -956,7 +1188,7 @@ export class TankArenaEngine {
           reloadProgress = reloadRes.progress;
           reloadReady = reloadRes.ready;
         }
-        if (reloadJustFinished) {
+        if (reloadJustFinished && !this.tankState.destroyed) {
           tankSound.playReloadReady();
         }
         this.callbacks.onReloadBarFrame?.(reloadProgress, reloadReady);
@@ -1040,9 +1272,9 @@ export class TankArenaEngine {
         this.emitTargetProjections();
 
         this.hudEmitAccum += frameDt;
-        if (targetStateChanged || this.hudEmitAccum >= 0.08) {
+        if (combatStateChanged || this.hudEmitAccum >= 0.08) {
           this.hudEmitAccum = 0;
-          this.emitHud(targetStateChanged);
+          this.emitHud(combatStateChanged);
         }
       }
     }
@@ -1123,7 +1355,7 @@ export class TankArenaEngine {
 
     this.env.dispose();
     this.tankRig.dispose();
-    for (const rig of this.targetRigs) {
+    for (const rig of this.enemyRigs) {
       rig.dispose();
     }
     this.dustPool.dispose();

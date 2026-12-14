@@ -7,7 +7,7 @@ import {
   craterMaskAt,
   groundHeightAt,
 } from './terrain';
-import { ObstacleCollider, PRACTICE_TARGET_SPAWNS } from './physics';
+import { ENEMY_SPAWNS, ObstacleCollider } from './physics';
 
 function mulberry32(seed: number): () => number {
   let t = seed >>> 0;
@@ -459,8 +459,8 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
       }
     }
     if (!blocked) {
-      for (const sp of PRACTICE_TARGET_SPAWNS) {
-        if (Math.hypot(rx - sp.x, rz - sp.z) < 6.0) {
+      for (const sp of ENEMY_SPAWNS) {
+        if (Math.hypot(rx - sp.x, rz - sp.z) < 7.5) {
           blocked = true;
           break;
         }
@@ -534,8 +534,8 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
     const sz = Math.sin(angle) * radius;
 
     let nearObstacle = false;
-    for (const sp of PRACTICE_TARGET_SPAWNS) {
-      if (Math.hypot(sx - sp.x, sz - sp.z) < 4.5) {
+    for (const sp of ENEMY_SPAWNS) {
+      if (Math.hypot(sx - sp.x, sz - sp.z) < 5.5) {
         nearObstacle = true;
         break;
       }

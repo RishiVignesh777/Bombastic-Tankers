@@ -49,6 +49,8 @@ export class BallisticEffectsPool {
   constructor() {
     this.shells = Array.from({ length: MAX_SHELLS }, () => ({
       active: false,
+      owner: 'player',
+      shooterId: 'player',
       x: 0,
       y: -100,
       z: 0,
@@ -171,7 +173,8 @@ export class BallisticEffectsPool {
   }
 
   public spawnImpactBurst(impact: ShellImpact): void {
-    const count = impact.hitType === 'target' ? 10 : impact.hitType === 'obstacle' ? 12 : 14;
+    const isArmorHit = impact.hitType === 'enemy' || impact.hitType === 'player';
+    const count = isArmorHit ? 10 : impact.hitType === 'obstacle' ? 12 : 14;
     for (let i = 0; i < count; i++) {
       const p = this.impactParticles[this.impactCursor];
       this.impactCursor = (this.impactCursor + 1) % IMPACT_POOL_SIZE;
@@ -189,7 +192,7 @@ export class BallisticEffectsPool {
       p.baseScale = 0.75 + (i % 3) * 0.42;
     }
 
-    if (impact.hitType === 'target') {
+    if (isArmorHit) {
       const sparkCount = impact.hitArc === 'rear' ? 10 : impact.hitArc === 'side' ? 8 : 6;
       for (let i = 0; i < sparkCount; i++) {
         const b = this.blastParticles[this.blastCursor];

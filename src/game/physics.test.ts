@@ -10,6 +10,7 @@ import {
   ARMOR_PARAMS,
   BALLISTICS_PARAMS,
   CAMERA_PARAMS,
+  ENEMY_PARAMS,
   ShellImpact,
   ShellState,
   TANK_PARAMS,
@@ -18,12 +19,15 @@ import {
   canFire,
   classifyArmorHitArc,
   computeDirectionalDamage,
+  createEnemyTanks,
   createInitialCameraState,
   createInitialReloadState,
   createInitialTankState,
-  createPracticeTargets,
+  hasLineOfSight,
+  normalizeAngle,
   spawnShell,
   stepChaseCamera,
+  stepEnemyAI,
   stepGunnerCamera,
   stepReload,
   stepShells,
@@ -32,6 +36,23 @@ import {
   tankHeadingDegrees,
   triggerReload,
 } from './physics';
+
+function makeShell(overrides: Partial<ShellState> = {}): ShellState {
+  return {
+    active: false,
+    owner: 'player',
+    shooterId: 'player',
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    age: 0,
+    maxAge: 4,
+    ...overrides,
+  };
+}
 
 test('terrain heightfield produces craters and gentle spawn basin', () => {
   const spawnH = groundHeightAt(0, 0);
@@ -190,10 +211,7 @@ test('reload cooldown enforces 3-4s delay and tracks progress cleanly', () => {
 });
 
 test('fired shell travels with flight time, gravity drop, and impacts terrain or obstacle', () => {
-  const pool: ShellState[] = [
-    { active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, maxAge: 4 },
-    { active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, maxAge: 4 },
-  ];
+  const pool: ShellState[] = [makeShell(), makeShell()];
   const flatGround = () => 0;
 
   // Fire shell #1 horizontally at y = 2m along -Z
@@ -265,98 +283,183 @@ test('facing-based armor model deals front < side < rear damage across arbitrary
   assert.equal(tank.hp, Math.max(0, 100 - frontDmg - rearDmg));
 });
 
-test('practice target dummies receive directional shell hits and track destruction cleanly', () => {
+test('enemy tanks patrol waypoints outside detection range and respect LOS occlusion', () => {
   const flatGround = () => 0;
-  const targets = createPracticeTargets(flatGround);
-  assert.equal(targets.length, 2, 'two stationary practice targets are created');
+  const enemies = createEnemyTanks(flatGround);
+  assert.ok(enemies.length >= 4 && enemies.length <= 6, 'arena spawns 4-6 AI enemy tanks');
+  assert.ok(enemies.every((e) => e.aiMode === 'patrol'));
 
-  const alpha = targets[0]; // faces +Z (yaw = PI) toward spawn
-  const beta = targets[1]; // angled broadside relative to spawn
-  const pool: ShellState[] = [
-    { active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, maxAge: 4 },
-  ];
+  // Test LOS occlusion by bunker/wall obstacle and tall ridge
+  const clear = hasLineOfSight(0, 0, -25, 0, 0, 0, [], flatGround);
+  assert.equal(clear, true);
+
+  const blockedByObstacle = hasLineOfSight(
+    0,
+    0,
+    -25,
+    0,
+    0,
+    0,
+    [{ x: 0, z: -12, radius: 4.0, height: 2.8 }],
+    flatGround,
+  );
+  assert.equal(blockedByObstacle, false, 'bunker/wall blocks enemy LOS');
+
+  const ridgeHeight = (x: number, z: number) =>
+    Math.abs(z + 12) < 3 && Math.abs(x) < 10 ? 4.2 : 0;
+  const blockedByRidge = hasLineOfSight(0, 0, -25, 0, 0, 0, [], ridgeHeight);
+  assert.equal(blockedByRidge, false, 'tall terrain ridge blocks enemy LOS');
+
+  // Distant enemy patrols between its waypoints without engaging
+  const farPlayer = createInitialTankState(flatGround);
+  farPlayer.x = 80;
+  farPlayer.z = 80;
+  const patrolEnemy = enemies[0];
+  const startX = patrolEnemy.x;
+  const startZ = patrolEnemy.z;
+
+  for (let i = 0; i < 40; i++) {
+    const res = stepEnemyAI(patrolEnemy, farPlayer, [], flatGround, 0.05, () => 0.5);
+    assert.equal(res.shouldFire, false);
+  }
+  assert.equal(patrolEnemy.aiMode, 'patrol');
+  assert.ok(
+    Math.hypot(patrolEnemy.x - startX, patrolEnemy.z - startZ) > 2.0,
+    'patrolling enemy drives along its sector patrol path',
+  );
+});
+
+test('engaged enemy rotates turret, repositions dynamically, and fires with bounded inaccuracy', () => {
+  const flatGround = () => 0;
+  const enemies = createEnemyTanks(flatGround);
+  const enemy = enemies[0]; // at (-6, -38)
+  enemy.reloadRemaining = 0.2;
+  const player = createInitialTankState(flatGround); // at (0, 0), within 44m
+
+  const startPos = { x: enemy.x, z: enemy.z };
+  let sawTelegraph = false;
+  let firedYaw: number | null = null;
+  let firedPitch: number | null = null;
+
+  // Deterministic RNG yielding edge of spread (+0.5 * maxSpread)
+  const fixedRng = () => 0.75;
+  for (let i = 0; i < 60; i++) {
+    const res = stepEnemyAI(enemy, player, [], flatGround, 0.05, fixedRng);
+    if (res.telegraphStarted) sawTelegraph = true;
+    if (res.shouldFire) {
+      firedYaw = res.fireYaw;
+      firedPitch = res.firePitch;
+      break;
+    }
+  }
+
+  assert.equal(enemy.aiMode, 'engage', 'enemy switches to engage within detectionRange + clear LOS');
+  assert.equal(sawTelegraph, true, 'enemy telegraphs before firing');
+  assert.ok(firedYaw !== null && firedPitch !== null, 'enemy fires when reload + telegraph complete');
+  assert.ok(
+    Math.hypot(enemy.x - startPos.x, enemy.z - startPos.z) > 1.5,
+    'engaged enemy repositions instead of standing stationary',
+  );
+
+  // Check turret aimed toward player & spread is bounded within ENEMY_PARAMS
+  const exactAim = aimAnglesToWorldPoint(enemy, player.x, player.y + 1.4, player.z);
+  const yawDiff = Math.abs(normalizeAngle(firedYaw! - exactAim.yaw));
+  assert.ok(
+    yawDiff <= ENEMY_PARAMS.maxYawSpread + 0.25,
+    'fired yaw tracks player with bounded random spread',
+  );
+  assert.ok(enemy.reloadRemaining > 3.5, 'enemy starts reload cooldown after firing');
+});
+
+test('player and enemy shells both apply facing-based front/side/rear armor damage', () => {
+  const flatGround = () => 0;
+  const enemies = createEnemyTanks(flatGround);
+  const target = enemies[0]; // at (-6, -38), yaw = PI (faces +Z)
+  const player = createInitialTankState(flatGround); // at (0, 0), yaw = 0 (faces -Z)
+
+  const pool: ShellState[] = [makeShell(), makeShell()];
   const impacts: ShellImpact[] = [];
 
-  // 1. Shoot Target Alpha straight into its front (+Z side)
-  spawnShell(pool, alpha.x, alpha.y + 1.2, alpha.z + 12, 0, 0, -1, 90);
-  let alphaImpact: ShellImpact | undefined;
+  // 1. Player shoots enemy in the front (+Z side) -> 20 dmg
+  spawnShell(pool, target.x, target.y + 1.2, target.z + 12, 0, 0, -1, 90, 'player', 'player');
+  let enemyHit: ShellImpact | undefined;
   for (let i = 0; i < 15; i++) {
-    stepShells(pool, [], flatGround, 0.04, impacts, targets);
+    stepShells(pool, [], flatGround, 0.04, impacts, enemies, player);
     if (impacts.length > 0) {
-      alphaImpact = impacts[0];
+      enemyHit = impacts[0];
       break;
     }
   }
-  assert.ok(alphaImpact && alphaImpact.hitType === 'target');
-  assert.equal(alphaImpact?.hitArc, 'front');
-  assert.equal(alphaImpact?.damage, 20);
-  assert.equal(alpha.hp, 80);
+  assert.equal(enemyHit?.hitType, 'enemy');
+  assert.equal(enemyHit?.hitArc, 'front');
+  assert.equal(enemyHit?.damage, 20);
+  assert.equal(target.hp, 80);
 
-  // 2. Shoot Target Beta from spawn direction -> strikes side armor (40 dmg)
-  const dirBx = beta.x - 0;
-  const dirBz = beta.z - 0;
-  spawnShell(pool, 0, beta.y + 1.2, 0, dirBx, 0.05, dirBz, 90);
-  let betaImpact: ShellImpact | undefined;
-  for (let i = 0; i < 20; i++) {
-    stepShells(pool, [], flatGround, 0.04, impacts, targets);
-    if (impacts.length > 0) {
-      betaImpact = impacts[0];
-      break;
-    }
-  }
-  assert.ok(betaImpact && betaImpact.hitType === 'target');
-  assert.equal(betaImpact?.hitArc, 'side');
-  assert.equal(betaImpact?.damage, 40);
-  assert.equal(beta.hp, 60);
-
-  // 3. Shoot Target Beta in the rear plate -> 60 dmg destroys it (60 - 60 = 0)
-  const fwdBx = -Math.sin(beta.yaw);
-  const fwdBz = -Math.cos(beta.yaw);
-  spawnShell(
-    pool,
-    beta.x - fwdBx * 12,
-    beta.y + 1.2,
-    beta.z - fwdBz * 12,
-    fwdBx,
-    0,
-    fwdBz,
-    90,
-  );
-  let killImpact: ShellImpact | undefined;
+  // 2. Player shoots enemy in the rear (-Z side) -> 60 dmg (leaves 20 HP), then side (40 dmg) destroys it
+  spawnShell(pool, target.x, target.y + 1.2, target.z - 12, 0, 0, 1, 90, 'player', 'player');
   for (let i = 0; i < 15; i++) {
-    stepShells(pool, [], flatGround, 0.04, impacts, targets);
-    if (impacts.length > 0) {
-      killImpact = impacts[0];
-      break;
-    }
+    stepShells(pool, [], flatGround, 0.04, impacts, enemies, player);
+    if (impacts.length > 0) break;
   }
-  assert.equal(killImpact?.hitType, 'target');
-  assert.equal(killImpact?.hitArc, 'rear');
-  assert.equal(killImpact?.damage, 60);
-  assert.equal(killImpact?.justDestroyed, true);
-  assert.equal(beta.hp, 0);
-  assert.equal(beta.destroyed, true);
+  assert.equal(target.hp, 20);
 
-  // 4. Subsequent hit on wrecked target produces inert obstacle impact with 0 damage
-  spawnShell(
-    pool,
-    beta.x - fwdBx * 12,
-    beta.y + 1.2,
-    beta.z - fwdBz * 12,
-    fwdBx,
-    0,
-    fwdBz,
-    90,
-  );
-  let wreckImpact: ShellImpact | undefined;
+  spawnShell(pool, target.x + 12, target.y + 1.2, target.z, -1, 0, 0, 90, 'player', 'player');
+  let destroyHit: ShellImpact | undefined;
   for (let i = 0; i < 15; i++) {
-    stepShells(pool, [], flatGround, 0.04, impacts, targets);
+    stepShells(pool, [], flatGround, 0.04, impacts, enemies, player);
     if (impacts.length > 0) {
-      wreckImpact = impacts[0];
+      destroyHit = impacts[0];
       break;
     }
   }
-  assert.equal(wreckImpact?.hitType, 'obstacle');
-  assert.equal(wreckImpact?.damage, 0);
-  assert.equal(beta.hp, 0);
+  assert.equal(destroyHit?.hitType, 'enemy');
+  assert.equal(destroyHit?.hitArc, 'side');
+  assert.equal(destroyHit?.damage, 40);
+  assert.equal(destroyHit?.justDestroyed, true);
+  assert.equal(target.destroyed, true);
+
+  // 3. Enemy shell hits player front (20 dmg), side (40 dmg), and rear (60 dmg -> destroys player)
+  spawnShell(pool, player.x, player.y + 1.2, player.z - 12, 0, 0, 1, 90, 'enemy', 'enemy-2');
+  let pFront: ShellImpact | undefined;
+  for (let i = 0; i < 15; i++) {
+    stepShells(pool, [], flatGround, 0.04, impacts, enemies, player);
+    if (impacts.length > 0) {
+      pFront = impacts[0];
+      break;
+    }
+  }
+  assert.equal(pFront?.hitType, 'player');
+  assert.equal(pFront?.hitArc, 'front');
+  assert.equal(pFront?.damage, 20);
+  assert.equal(player.hp, 80);
+
+  spawnShell(pool, player.x + 12, player.y + 1.2, player.z, -1, 0, 0, 90, 'enemy', 'enemy-2');
+  let pSide: ShellImpact | undefined;
+  for (let i = 0; i < 15; i++) {
+    stepShells(pool, [], flatGround, 0.04, impacts, enemies, player);
+    if (impacts.length > 0) {
+      pSide = impacts[0];
+      break;
+    }
+  }
+  assert.equal(pSide?.hitType, 'player');
+  assert.equal(pSide?.hitArc, 'side');
+  assert.equal(pSide?.damage, 40);
+  assert.equal(player.hp, 40);
+
+  spawnShell(pool, player.x, player.y + 1.2, player.z + 12, 0, 0, -1, 90, 'enemy', 'enemy-2');
+  let pRear: ShellImpact | undefined;
+  for (let i = 0; i < 15; i++) {
+    stepShells(pool, [], flatGround, 0.04, impacts, enemies, player);
+    if (impacts.length > 0) {
+      pRear = impacts[0];
+      break;
+    }
+  }
+  assert.equal(pRear?.hitType, 'player');
+  assert.equal(pRear?.hitArc, 'rear');
+  assert.equal(pRear?.damage, 60);
+  assert.equal(pRear?.justDestroyed, true);
+  assert.equal(player.hp, 0);
+  assert.equal(player.destroyed, true);
 });
