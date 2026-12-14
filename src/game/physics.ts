@@ -31,18 +31,45 @@ export interface ShellState {
   maxAge: number;
 }
 
+export type ArmorArc = 'front' | 'side' | 'rear';
+
 export interface ShellImpact {
   x: number;
   y: number;
   z: number;
-  hitType: 'terrain' | 'obstacle';
+  hitType: 'terrain' | 'obstacle' | 'target';
+  targetId?: string;
+  hitArc?: ArmorArc;
+  damage?: number;
+  justDestroyed?: boolean;
 }
 
-export interface TankState {
+export interface ArmoredEntity {
   x: number;
-  y: number;
   z: number;
-  yaw: number; // Hull radians around +Y; yaw=0 faces -Z
+  yaw: number;
+  hp: number;
+  maxHp: number;
+}
+
+export interface PracticeTargetState extends ArmoredEntity {
+  id: string;
+  label: string;
+  y: number;
+  halfWidth: number;
+  halfLength: number;
+  radius: number;
+  height: number;
+  destroyed: boolean;
+  hitFlashTimer: number;
+  koProgress: number;
+  lastHitArc: ArmorArc | null;
+  lastHitDamage: number;
+  hitCalloutTimer: number;
+}
+
+export interface TankState extends ArmoredEntity {
+  y: number;
   turretWorldYaw: number; // Independent turret world yaw (radians around +Y)
   barrelPitch: number; // Barrel elevation (radians, + = up, - = down)
   forwardSpeed: number; // m/s along hull forward
@@ -61,6 +88,22 @@ export interface ChaseCameraState {
   lookZ: number;
   fov: number;
 }
+
+export const ARMOR_PARAMS = {
+  playerMaxHp: 100,
+  targetMaxHp: 100,
+  shellBaseDamage: 40,
+  frontMultiplier: 0.5, // Front arc: 20 dmg
+  sideMultiplier: 1.0, // Side arc: 40 dmg
+  rearMultiplier: 1.5, // Rear arc: 60 dmg
+  frontCosThreshold: 0.62,
+  rearCosThreshold: -0.62,
+} as const;
+
+export const PRACTICE_TARGET_SPAWNS = [
+  { id: 'target-alpha', label: 'Target Alpha', x: -5.5, z: -34, yaw: Math.PI },
+  { id: 'target-beta', label: 'Target Beta', x: 16.5, z: -15.5, yaw: 1.15 },
+] as const;
 
 export const TANK_PARAMS = {
   maxForwardSpeed: 18.0, // m/s (~65 km/h)
@@ -115,7 +158,104 @@ export function createInitialTankState(getHeight: (x: number, z: number) => numb
     pitch: 0,
     roll: 0,
     trackDistance: 0,
+    hp: ARMOR_PARAMS.playerMaxHp,
+    maxHp: ARMOR_PARAMS.playerMaxHp,
   };
+}
+
+export function createPracticeTargets(
+  getHeight: (x: number, z: number) => number,
+): PracticeTargetState[] {
+  return PRACTICE_TARGET_SPAWNS.map((spawn) => ({
+    id: spawn.id,
+    label: spawn.label,
+    x: spawn.x,
+    y: getHeight(spawn.x, spawn.z),
+    z: spawn.z,
+    yaw: spawn.yaw,
+    halfWidth: 1.75,
+    halfLength: 2.55,
+    radius: 2.5,
+    height: 2.45,
+    hp: ARMOR_PARAMS.targetMaxHp,
+    maxHp: ARMOR_PARAMS.targetMaxHp,
+    destroyed: false,
+    hitFlashTimer: 0,
+    koProgress: 0,
+    lastHitArc: null,
+    lastHitDamage: 0,
+    hitCalloutTimer: 0,
+  }));
+}
+
+/**
+ * Classifies an impact point relative to an armored vehicle's hull yaw:
+ * forward vector is (-sin(yaw), -cos(yaw)).
+ */
+export function classifyArmorHitArc(
+  targetYaw: number,
+  offsetX: number,
+  offsetZ: number,
+  fallbackOutwardX = 0,
+  fallbackOutwardZ = 0,
+): ArmorArc {
+  const fwdX = -Math.sin(targetYaw);
+  const fwdZ = -Math.cos(targetYaw);
+
+  let dirX = offsetX;
+  let dirZ = offsetZ;
+  let len = Math.hypot(dirX, dirZ);
+  if (len < 1e-4) {
+    dirX = fallbackOutwardX;
+    dirZ = fallbackOutwardZ;
+    len = Math.hypot(dirX, dirZ);
+  }
+  if (len < 1e-4) {
+    return 'front';
+  }
+
+  const forwardDot = (dirX / len) * fwdX + (dirZ / len) * fwdZ;
+  if (forwardDot >= ARMOR_PARAMS.frontCosThreshold) return 'front';
+  if (forwardDot <= ARMOR_PARAMS.rearCosThreshold) return 'rear';
+  return 'side';
+}
+
+export function computeDirectionalDamage(
+  arc: ArmorArc,
+  baseDamage: number = ARMOR_PARAMS.shellBaseDamage,
+): number {
+  const mult =
+    arc === 'front'
+      ? ARMOR_PARAMS.frontMultiplier
+      : arc === 'rear'
+        ? ARMOR_PARAMS.rearMultiplier
+        : ARMOR_PARAMS.sideMultiplier;
+  return Math.round(baseDamage * mult);
+}
+
+/**
+ * Applies facing-based armor damage to any ArmoredEntity (player tank or practice target).
+ */
+export function applyArmoredHit(
+  entity: ArmoredEntity,
+  impactX: number,
+  impactZ: number,
+  fallbackOutwardX = 0,
+  fallbackOutwardZ = 0,
+  baseDamage: number = ARMOR_PARAMS.shellBaseDamage,
+): { arc: ArmorArc; damage: number; hpRemaining: number; justDestroyed: boolean } {
+  const arc = classifyArmorHitArc(
+    entity.yaw,
+    impactX - entity.x,
+    impactZ - entity.z,
+    fallbackOutwardX,
+    fallbackOutwardZ,
+  );
+  const damage = computeDirectionalDamage(arc, baseDamage);
+  const prevHp = entity.hp;
+  entity.hp = Math.max(0, entity.hp - damage);
+  const justDestroyed = prevHp > 0 && entity.hp === 0;
+  return { arc, damage, hpRemaining: entity.hp, justDestroyed };
 }
 
 export function createInitialCameraState(tank: TankState): ChaseCameraState {
@@ -499,9 +639,103 @@ export function spawnShell(
   return false;
 }
 
+function intersectSegmentTargetOBB(
+  prevX: number,
+  prevY: number,
+  prevZ: number,
+  curX: number,
+  curY: number,
+  curZ: number,
+  t: PracticeTargetState,
+  velX: number,
+  velZ: number,
+): { hit: boolean; x: number; y: number; z: number; arc: ArmorArc } {
+  const fwdX = -Math.sin(t.yaw);
+  const fwdZ = -Math.cos(t.yaw);
+  const rightX = Math.cos(t.yaw);
+  const rightZ = -Math.sin(t.yaw);
+
+  const p0x = prevX - t.x;
+  const p0z = prevZ - t.z;
+  const p1x = curX - t.x;
+  const p1z = curZ - t.z;
+
+  const r0 = p0x * rightX + p0z * rightZ;
+  const f0 = p0x * fwdX + p0z * fwdZ;
+  const y0 = prevY - t.y;
+
+  const r1 = p1x * rightX + p1z * rightZ;
+  const f1 = p1x * fwdX + p1z * fwdZ;
+  const y1 = curY - t.y;
+
+  const dr = r1 - r0;
+  const df = f1 - f0;
+  const dy = y1 - y0;
+
+  const slab = {
+    uMin: 0,
+    uMax: 1,
+    enterAxis: 'none' as 'r' | 'f' | 'y' | 'none',
+  };
+
+  const clipAxis = (
+    p0: number,
+    dp: number,
+    minB: number,
+    maxB: number,
+    axis: 'r' | 'f' | 'y',
+  ): boolean => {
+    if (Math.abs(dp) < 1e-8) {
+      return p0 >= minB && p0 <= maxB;
+    }
+    let t1 = (minB - p0) / dp;
+    let t2 = (maxB - p0) / dp;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > slab.uMin) {
+      slab.uMin = t1;
+      slab.enterAxis = axis;
+    }
+    if (t2 < slab.uMax) {
+      slab.uMax = t2;
+    }
+    return slab.uMin <= slab.uMax;
+  };
+
+  if (!clipAxis(r0, dr, -t.halfWidth, t.halfWidth, 'r')) {
+    return { hit: false, x: curX, y: curY, z: curZ, arc: 'front' };
+  }
+  if (!clipAxis(f0, df, -t.halfLength, t.halfLength, 'f')) {
+    return { hit: false, x: curX, y: curY, z: curZ, arc: 'front' };
+  }
+  if (!clipAxis(y0, dy, -0.25, t.height, 'y')) {
+    return { hit: false, x: curX, y: curY, z: curZ, arc: 'front' };
+  }
+
+  const u = clamp(slab.uMin, 0, 1);
+  const hitX = prevX + (curX - prevX) * u;
+  const hitY = prevY + (curY - prevY) * u;
+  const hitZ = prevZ + (curZ - prevZ) * u;
+
+  let arc: ArmorArc;
+  if (slab.enterAxis === 'f') {
+    const fHit = f0 + df * u;
+    arc = fHit >= 0 ? 'front' : 'rear';
+  } else if (slab.enterAxis === 'r') {
+    arc = 'side';
+  } else {
+    arc = classifyArmorHitArc(t.yaw, hitX - t.x, hitZ - t.z, -velX, -velZ);
+  }
+
+  return { hit: true, x: hitX, y: hitY, z: hitZ, arc };
+}
+
 /**
  * Steps all active shells with gravity drop and swept segment checks against
- * terrain heightfield and obstacle colliders. Returns any impacts this frame.
+ * practice targets, terrain heightfield, and obstacle colliders. Returns any impacts this frame.
  */
 export function stepShells(
   pool: ShellState[],
@@ -509,6 +743,7 @@ export function stepShells(
   getHeight: (x: number, z: number) => number,
   rawDt: number,
   outImpacts: ShellImpact[] = [],
+  targets: PracticeTargetState[] = [],
 ): ShellImpact[] {
   outImpacts.length = 0;
   const dt = Math.min(Math.max(rawDt, 0), 0.05);
@@ -528,12 +763,72 @@ export function stepShells(
     }
 
     for (let step = 0; step < subSteps; step++) {
+      const prevX = s.x;
+      const prevY = s.y;
+      const prevZ = s.z;
+
       s.vy -= BALLISTICS_PARAMS.gravity * subDt;
       s.x += s.vx * subDt;
       s.y += s.vy * subDt;
       s.z += s.vz * subDt;
 
-      // 1. Check obstacle collision (bunkers, walls, boulders)
+      // 1. Check practice target armored hulls first
+      let hitTarget = false;
+      for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+        const target = targets[tIdx];
+        const res = intersectSegmentTargetOBB(
+          prevX,
+          prevY,
+          prevZ,
+          s.x,
+          s.y,
+          s.z,
+          target,
+          s.vx,
+          s.vz,
+        );
+        if (res.hit) {
+          s.active = false;
+          if (!target.destroyed) {
+            const damage = computeDirectionalDamage(res.arc, ARMOR_PARAMS.shellBaseDamage);
+            const prevHp = target.hp;
+            target.hp = Math.max(0, target.hp - damage);
+            const justDestroyed = prevHp > 0 && target.hp === 0;
+            if (justDestroyed) {
+              target.destroyed = true;
+            }
+            target.hitFlashTimer = 0.14;
+            target.lastHitArc = res.arc;
+            target.lastHitDamage = damage;
+            target.hitCalloutTimer = 1.65;
+            outImpacts.push({
+              x: res.x,
+              y: res.y,
+              z: res.z,
+              hitType: 'target',
+              targetId: target.id,
+              hitArc: res.arc,
+              damage,
+              justDestroyed,
+            });
+          } else {
+            outImpacts.push({
+              x: res.x,
+              y: res.y,
+              z: res.z,
+              hitType: 'obstacle',
+              targetId: target.id,
+              damage: 0,
+              justDestroyed: false,
+            });
+          }
+          hitTarget = true;
+          break;
+        }
+      }
+      if (hitTarget) break;
+
+      // 2. Check obstacle collision (bunkers, walls, boulders)
       let hitObstacle = false;
       for (let k = 0; k < obstacles.length; k++) {
         const obs = obstacles[k];
@@ -552,7 +847,7 @@ export function stepShells(
       }
       if (hitObstacle) break;
 
-      // 2. Check terrain impact
+      // 3. Check terrain impact
       const groundY = getHeight(s.x, s.z);
       if (s.y <= groundY) {
         s.active = false;

@@ -1,6 +1,8 @@
+import { ArmorArc } from './physics';
+
 /**
- * Procedural Web Audio synthesizer for cannon report and breech reload clank.
- * Zero external audio asset dependencies.
+ * Procedural Web Audio synthesizer for cannon report, breech reload clank,
+ * armor hits, and target destruction. Zero external audio asset dependencies.
  */
 class TankSoundEngine {
   private ctx: AudioContext | null = null;
@@ -88,6 +90,59 @@ class TankSoundEngine {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.08);
+  }
+
+  public playTargetHit(arc: ArmorArc): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = arc === 'front' ? 'triangle' : 'sawtooth';
+    const startFreq = arc === 'front' ? 540 : arc === 'side' ? 320 : 210;
+    const endFreq = arc === 'front' ? 290 : arc === 'side' ? 110 : 62;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.16);
+    gain.gain.setValueAtTime(arc === 'rear' ? 0.22 : 0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
+  public playTargetDestroy(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const oscGain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(28, now + 0.45);
+    oscGain.gain.setValueAtTime(0.28, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    osc.connect(oscGain);
+    oscGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.5);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.frequency.exponentialRampToValueAtTime(140, now + 0.55);
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.32, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.58);
   }
 }
 

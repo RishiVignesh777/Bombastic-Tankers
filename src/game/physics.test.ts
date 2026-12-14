@@ -7,16 +7,21 @@ import {
   craterMaskAt,
 } from './terrain';
 import {
+  ARMOR_PARAMS,
   BALLISTICS_PARAMS,
   CAMERA_PARAMS,
   ShellImpact,
   ShellState,
   TANK_PARAMS,
   aimAnglesToWorldPoint,
+  applyArmoredHit,
   canFire,
+  classifyArmorHitArc,
+  computeDirectionalDamage,
   createInitialCameraState,
   createInitialReloadState,
   createInitialTankState,
+  createPracticeTargets,
   spawnShell,
   stepChaseCamera,
   stepGunnerCamera,
@@ -226,4 +231,132 @@ test('fired shell travels with flight time, gravity drop, and impacts terrain or
     }
   }
   assert.equal(hitObs, true, 'shell impacts rock/bunker obstacle and disappears');
+});
+
+test('facing-based armor model deals front < side < rear damage across arbitrary yaw', () => {
+  const flatGround = () => 0;
+  const tank = createInitialTankState(flatGround);
+  assert.equal(tank.hp, ARMOR_PARAMS.playerMaxHp);
+  assert.equal(tank.maxHp, ARMOR_PARAMS.playerMaxHp);
+
+  // Tank rotated 90 deg left (yaw = +PI/2 faces -X)
+  tank.yaw = Math.PI / 2;
+  const frontArc = classifyArmorHitArc(tank.yaw, -3, 0);
+  const sideArc = classifyArmorHitArc(tank.yaw, 0, 3);
+  const rearArc = classifyArmorHitArc(tank.yaw, 3, 0);
+  assert.equal(frontArc, 'front');
+  assert.equal(sideArc, 'side');
+  assert.equal(rearArc, 'rear');
+
+  const frontDmg = computeDirectionalDamage('front');
+  const sideDmg = computeDirectionalDamage('side');
+  const rearDmg = computeDirectionalDamage('rear');
+  assert.ok(frontDmg < sideDmg && sideDmg < rearDmg, 'damage must satisfy front < side < rear');
+
+  // Apply front hit (20) then rear hit (60) -> 20 HP remaining
+  const hit1 = applyArmoredHit(tank, tank.x - 2, tank.z);
+  assert.equal(hit1.arc, 'front');
+  assert.equal(hit1.damage, frontDmg);
+  assert.equal(tank.hp, 100 - frontDmg);
+
+  const hit2 = applyArmoredHit(tank, tank.x + 2, tank.z);
+  assert.equal(hit2.arc, 'rear');
+  assert.equal(hit2.damage, rearDmg);
+  assert.equal(tank.hp, Math.max(0, 100 - frontDmg - rearDmg));
+});
+
+test('practice target dummies receive directional shell hits and track destruction cleanly', () => {
+  const flatGround = () => 0;
+  const targets = createPracticeTargets(flatGround);
+  assert.equal(targets.length, 2, 'two stationary practice targets are created');
+
+  const alpha = targets[0]; // faces +Z (yaw = PI) toward spawn
+  const beta = targets[1]; // angled broadside relative to spawn
+  const pool: ShellState[] = [
+    { active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, maxAge: 4 },
+  ];
+  const impacts: ShellImpact[] = [];
+
+  // 1. Shoot Target Alpha straight into its front (+Z side)
+  spawnShell(pool, alpha.x, alpha.y + 1.2, alpha.z + 12, 0, 0, -1, 90);
+  let alphaImpact: ShellImpact | undefined;
+  for (let i = 0; i < 15; i++) {
+    stepShells(pool, [], flatGround, 0.04, impacts, targets);
+    if (impacts.length > 0) {
+      alphaImpact = impacts[0];
+      break;
+    }
+  }
+  assert.ok(alphaImpact && alphaImpact.hitType === 'target');
+  assert.equal(alphaImpact?.hitArc, 'front');
+  assert.equal(alphaImpact?.damage, 20);
+  assert.equal(alpha.hp, 80);
+
+  // 2. Shoot Target Beta from spawn direction -> strikes side armor (40 dmg)
+  const dirBx = beta.x - 0;
+  const dirBz = beta.z - 0;
+  spawnShell(pool, 0, beta.y + 1.2, 0, dirBx, 0.05, dirBz, 90);
+  let betaImpact: ShellImpact | undefined;
+  for (let i = 0; i < 20; i++) {
+    stepShells(pool, [], flatGround, 0.04, impacts, targets);
+    if (impacts.length > 0) {
+      betaImpact = impacts[0];
+      break;
+    }
+  }
+  assert.ok(betaImpact && betaImpact.hitType === 'target');
+  assert.equal(betaImpact?.hitArc, 'side');
+  assert.equal(betaImpact?.damage, 40);
+  assert.equal(beta.hp, 60);
+
+  // 3. Shoot Target Beta in the rear plate -> 60 dmg destroys it (60 - 60 = 0)
+  const fwdBx = -Math.sin(beta.yaw);
+  const fwdBz = -Math.cos(beta.yaw);
+  spawnShell(
+    pool,
+    beta.x - fwdBx * 12,
+    beta.y + 1.2,
+    beta.z - fwdBz * 12,
+    fwdBx,
+    0,
+    fwdBz,
+    90,
+  );
+  let killImpact: ShellImpact | undefined;
+  for (let i = 0; i < 15; i++) {
+    stepShells(pool, [], flatGround, 0.04, impacts, targets);
+    if (impacts.length > 0) {
+      killImpact = impacts[0];
+      break;
+    }
+  }
+  assert.equal(killImpact?.hitType, 'target');
+  assert.equal(killImpact?.hitArc, 'rear');
+  assert.equal(killImpact?.damage, 60);
+  assert.equal(killImpact?.justDestroyed, true);
+  assert.equal(beta.hp, 0);
+  assert.equal(beta.destroyed, true);
+
+  // 4. Subsequent hit on wrecked target produces inert obstacle impact with 0 damage
+  spawnShell(
+    pool,
+    beta.x - fwdBx * 12,
+    beta.y + 1.2,
+    beta.z - fwdBz * 12,
+    fwdBx,
+    0,
+    fwdBz,
+    90,
+  );
+  let wreckImpact: ShellImpact | undefined;
+  for (let i = 0; i < 15; i++) {
+    stepShells(pool, [], flatGround, 0.04, impacts, targets);
+    if (impacts.length > 0) {
+      wreckImpact = impacts[0];
+      break;
+    }
+  }
+  assert.equal(wreckImpact?.hitType, 'obstacle');
+  assert.equal(wreckImpact?.damage, 0);
+  assert.equal(beta.hp, 0);
 });

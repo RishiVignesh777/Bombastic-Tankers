@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { ShellImpact, ShellState } from './physics';
 
 const MAX_SHELLS = 16;
-const IMPACT_POOL_SIZE = 48;
+const IMPACT_POOL_SIZE = 72;
+const BLAST_POOL_SIZE = 44;
 
 interface ImpactParticle {
   active: boolean;
@@ -23,8 +24,8 @@ const _upAxis = new THREE.Vector3(0, 1, 0);
 const _quat = new THREE.Quaternion();
 
 /**
- * Zero-GC pooled renderer for visible flying cannon tracer shells and
- * terrain/rock impact dust bursts.
+ * Zero-GC pooled renderer for visible flying cannon tracer shells,
+ * terrain/rock impact dust bursts, and armor hit / target destruction blasts.
  */
 export class BallisticEffectsPool {
   public readonly group = new THREE.Group();
@@ -38,6 +39,12 @@ export class BallisticEffectsPool {
   private readonly impactGeo: THREE.BufferGeometry;
   private readonly impactMat: THREE.Material;
   private impactCursor = 0;
+
+  private readonly blastParticles: ImpactParticle[];
+  private readonly blastMesh: THREE.InstancedMesh;
+  private readonly blastGeo: THREE.BufferGeometry;
+  private readonly blastMat: THREE.Material;
+  private blastCursor = 0;
 
   constructor() {
     this.shells = Array.from({ length: MAX_SHELLS }, () => ({
@@ -92,7 +99,7 @@ export class BallisticEffectsPool {
     this.shellMesh.instanceMatrix.needsUpdate = true;
     this.group.add(this.shellMesh);
 
-    // Impact dust & debris puffs
+    // Impact dust & smoke puffs
     this.impactGeo = new THREE.DodecahedronGeometry(0.72, 0);
     this.impactMat = new THREE.MeshStandardMaterial({
       color: '#9e845f',
@@ -129,10 +136,42 @@ export class BallisticEffectsPool {
     }
     this.impactMesh.instanceMatrix.needsUpdate = true;
     this.group.add(this.impactMesh);
+
+    // Hot orange/amber armor spark & explosion fireball puffs
+    this.blastGeo = new THREE.DodecahedronGeometry(0.55, 0);
+    this.blastMat = new THREE.MeshBasicMaterial({
+      color: '#ff8f2b',
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.blastMesh = new THREE.InstancedMesh(this.blastGeo, this.blastMat, BLAST_POOL_SIZE);
+    this.blastMesh.frustumCulled = false;
+    this.blastMesh.castShadow = false;
+    this.blastMesh.receiveShadow = false;
+
+    this.blastParticles = Array.from({ length: BLAST_POOL_SIZE }, () => ({
+      active: false,
+      x: 0,
+      y: -100,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      age: 0,
+      life: 1,
+      baseScale: 1,
+    }));
+
+    for (let i = 0; i < BLAST_POOL_SIZE; i++) {
+      this.blastMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.blastMesh.instanceMatrix.needsUpdate = true;
+    this.group.add(this.blastMesh);
   }
 
   public spawnImpactBurst(impact: ShellImpact): void {
-    const count = impact.hitType === 'obstacle' ? 12 : 14;
+    const count = impact.hitType === 'target' ? 10 : impact.hitType === 'obstacle' ? 12 : 14;
     for (let i = 0; i < count; i++) {
       const p = this.impactParticles[this.impactCursor];
       this.impactCursor = (this.impactCursor + 1) % IMPACT_POOL_SIZE;
@@ -148,6 +187,64 @@ export class BallisticEffectsPool {
       p.age = 0;
       p.life = 0.55 + (i % 4) * 0.14;
       p.baseScale = 0.75 + (i % 3) * 0.42;
+    }
+
+    if (impact.hitType === 'target') {
+      const sparkCount = impact.hitArc === 'rear' ? 10 : impact.hitArc === 'side' ? 8 : 6;
+      for (let i = 0; i < sparkCount; i++) {
+        const b = this.blastParticles[this.blastCursor];
+        this.blastCursor = (this.blastCursor + 1) % BLAST_POOL_SIZE;
+        const angle = (i / sparkCount) * Math.PI * 2 + 0.3;
+        const horiz = 3.8 + ((i * 5) % 4) * 1.4;
+        b.active = true;
+        b.x = impact.x;
+        b.y = impact.y + 0.15;
+        b.z = impact.z;
+        b.vx = Math.cos(angle) * horiz;
+        b.vy = 3.5 + (i % 3) * 1.8;
+        b.vz = Math.sin(angle) * horiz;
+        b.age = 0;
+        b.life = 0.26 + (i % 3) * 0.08;
+        b.baseScale = 0.55 + (i % 2) * 0.35;
+      }
+    }
+  }
+
+  public spawnDestroyBurst(x: number, y: number, z: number): void {
+    // Heavy dark smoke plume
+    for (let i = 0; i < 20; i++) {
+      const p = this.impactParticles[this.impactCursor];
+      this.impactCursor = (this.impactCursor + 1) % IMPACT_POOL_SIZE;
+      const angle = (i / 20) * Math.PI * 2 + (i % 3) * 0.4;
+      const horiz = 2.8 + ((i * 7) % 6) * 1.25;
+      p.active = true;
+      p.x = x + Math.cos(angle) * 0.9;
+      p.y = y + 0.9 + (i % 3) * 0.35;
+      p.z = z + Math.sin(angle) * 0.9;
+      p.vx = Math.cos(angle) * horiz;
+      p.vy = 5.5 + (i % 4) * 2.1;
+      p.vz = Math.sin(angle) * horiz;
+      p.age = 0;
+      p.life = 0.9 + (i % 4) * 0.2;
+      p.baseScale = 1.15 + (i % 3) * 0.55;
+    }
+
+    // Bright orange fireball core + flying sparks
+    for (let i = 0; i < 16; i++) {
+      const b = this.blastParticles[this.blastCursor];
+      this.blastCursor = (this.blastCursor + 1) % BLAST_POOL_SIZE;
+      const angle = (i / 16) * Math.PI * 2;
+      const horiz = i < 5 ? 1.2 : 4.2 + ((i * 3) % 5) * 1.4;
+      b.active = true;
+      b.x = x + Math.cos(angle) * (i < 5 ? 0.3 : 0.7);
+      b.y = y + 1.05 + (i % 3) * 0.3;
+      b.z = z + Math.sin(angle) * (i < 5 ? 0.3 : 0.7);
+      b.vx = Math.cos(angle) * horiz;
+      b.vy = i < 5 ? 4.0 : 5.2 + (i % 4) * 1.9;
+      b.vz = Math.sin(angle) * horiz;
+      b.age = 0;
+      b.life = i < 5 ? 0.52 : 0.42 + (i % 3) * 0.11;
+      b.baseScale = i < 5 ? 2.1 : 1.05 + (i % 3) * 0.4;
     }
   }
 
@@ -209,11 +306,48 @@ export class BallisticEffectsPool {
     if (impactDirty) {
       this.impactMesh.instanceMatrix.needsUpdate = true;
     }
+
+    // 3. Update fireball & armor spark bursts
+    let blastDirty = false;
+    for (let i = 0; i < BLAST_POOL_SIZE; i++) {
+      const b = this.blastParticles[i];
+      if (!b.active) continue;
+      blastDirty = true;
+      b.age += dt;
+      if (b.age >= b.life) {
+        b.active = false;
+        _dummy.position.set(0, -100, 0);
+        _dummy.scale.setScalar(0.001);
+        _dummy.quaternion.identity();
+        _dummy.updateMatrix();
+        this.blastMesh.setMatrixAt(i, _dummy.matrix);
+        continue;
+      }
+
+      const t = b.age / b.life;
+      b.vy -= 8.0 * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.z += b.vz * dt;
+      b.vx *= 0.92;
+      b.vz *= 0.92;
+
+      const scale = b.baseScale * (0.65 + t * 1.15) * (1 - t * t);
+      _dummy.position.set(b.x, b.y, b.z);
+      _dummy.rotation.set(t * 3.2, i * 0.8, t * 2.1);
+      _dummy.scale.setScalar(Math.max(0.001, scale));
+      _dummy.updateMatrix();
+      this.blastMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    if (blastDirty) {
+      this.blastMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   public clearAll(): void {
     for (const s of this.shells) s.active = false;
     for (const p of this.impactParticles) p.active = false;
+    for (const b of this.blastParticles) b.active = false;
     this.syncVisuals(0);
   }
 
@@ -222,5 +356,7 @@ export class BallisticEffectsPool {
     this.shellMat.dispose();
     this.impactGeo.dispose();
     this.impactMat.dispose();
+    this.blastGeo.dispose();
+    this.blastMat.dispose();
   }
 }
