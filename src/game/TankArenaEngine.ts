@@ -14,11 +14,14 @@ import {
   ChaseCameraState,
   EnemyTankState,
   ObstacleCollider,
+  RADAR_PARAMS,
+  RadarBlip,
   ReloadState,
   ShellImpact,
   TANK_PARAMS,
   TankState,
   aimAnglesToWorldPoint,
+  computeRadarBlips,
   createEnemyTanks,
   createInitialCameraState,
   createInitialReloadState,
@@ -83,11 +86,18 @@ export interface HudTelemetry {
   enemies: EnemyHudInfo[];
 }
 
+export interface RadarFrameData {
+  turretHeadingDeg: number;
+  hullRelativeDeg: number;
+  blips: readonly RadarBlip[];
+}
+
 export interface EngineCallbacks {
   onPhaseChange: (phase: GamePhase) => void;
   onHudUpdate: (telemetry: HudTelemetry) => void;
   onReloadBarFrame?: (progress: number, ready: boolean) => void;
   onTargetsScreenFrame?: (projections: TargetScreenProjection[]) => void;
+  onRadarFrame?: (radar: RadarFrameData) => void;
   onContextLostChange?: (lost: boolean) => void;
 }
 
@@ -100,6 +110,7 @@ const _muzzlePos = new THREE.Vector3();
 const _muzzleDir = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
 const _impactsScratch: ShellImpact[] = [];
+const _radarScratch: RadarBlip[] = [];
 
 function isSoftwareRenderer(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
   try {
@@ -440,6 +451,7 @@ export class TankArenaEngine {
 
     this.emitHud(true);
     this.emitTargetProjections();
+    this.emitRadarFrame();
     this.callbacks.onReloadBarFrame?.(1, true);
     this.lastTimestamp = performance.now();
     this.scheduleNextFrame(true);
@@ -521,6 +533,7 @@ export class TankArenaEngine {
       }
       this.syncTankAndCameraImmediate();
       this.emitTargetProjections();
+      this.emitRadarFrame();
       this.lastTimestamp = performance.now();
     }
     this.callbacks.onPhaseChange(next);
@@ -580,6 +593,7 @@ export class TankArenaEngine {
     }
     this.emitHud(true);
     this.emitTargetProjections();
+    this.emitRadarFrame();
     this.callbacks.onReloadBarFrame?.(1, true);
   }
 
@@ -832,6 +846,27 @@ export class TankArenaEngine {
     });
 
     this.callbacks.onTargetsScreenFrame(out);
+  }
+
+  private emitRadarFrame(): void {
+    if (!this.callbacks.onRadarFrame) return;
+    computeRadarBlips(
+      this.tankState.x,
+      this.tankState.z,
+      this.tankState.turretWorldYaw,
+      this.enemyTanks,
+      RADAR_PARAMS.maxRange,
+      _radarScratch,
+    );
+    const turretHeadingDeg =
+      ((-this.tankState.turretWorldYaw * 180) / Math.PI + 360) % 360;
+    const hullRelativeDeg =
+      ((this.tankState.turretWorldYaw - this.tankState.yaw) * 180) / Math.PI;
+    this.callbacks.onRadarFrame({
+      turretHeadingDeg,
+      hullRelativeDeg,
+      blips: _radarScratch,
+    });
   }
 
   private emitHud(force = false): void {
@@ -1270,6 +1305,7 @@ export class TankArenaEngine {
         this.sunLight.target.updateMatrixWorld();
 
         this.emitTargetProjections();
+        this.emitRadarFrame();
 
         this.hudEmitAccum += frameDt;
         if (combatStateChanged || this.hudEmitAccum >= 0.08) {

@@ -8,6 +8,7 @@ import {
   EnemyHudInfo,
   GamePhase,
   HudTelemetry,
+  RadarFrameData,
   TankArenaEngine,
   TargetScreenProjection,
 } from './game/TankArenaEngine';
@@ -50,7 +51,11 @@ export default function App() {
   const engineRef = useRef<TankArenaEngine | null>(null);
   const reloadBarRef = useRef<HTMLDivElement | null>(null);
   const enemyHudRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const compassRingRef = useRef<SVGGElement | null>(null);
+  const radarHullRef = useRef<SVGGElement | null>(null);
+  const radarBlipRefs = useRef<Record<string, SVGGElement | null>>({});
   const lastProjectionsRef = useRef<TargetScreenProjection[]>([]);
+  const lastRadarRef = useRef<RadarFrameData | null>(null);
 
   const [phase, setPhase] = useState<GamePhase>(getInitialPhase);
   const [hud, setHud] = useState<HudTelemetry>({
@@ -92,6 +97,40 @@ export default function App() {
     }
   }, []);
 
+  const applyRadarFrame = useCallback((radar: RadarFrameData) => {
+    lastRadarRef.current = radar;
+    if (compassRingRef.current) {
+      compassRingRef.current.setAttribute(
+        'transform',
+        `rotate(${(-radar.turretHeadingDeg).toFixed(2)} 68 68)`,
+      );
+    }
+    if (radarHullRef.current) {
+      radarHullRef.current.setAttribute(
+        'transform',
+        `rotate(${radar.hullRelativeDeg.toFixed(2)} 68 68)`,
+      );
+    }
+    for (let i = 0; i < radar.blips.length; i++) {
+      const b = radar.blips[i];
+      const blipEl = radarBlipRefs.current[b.id];
+      if (!blipEl) continue;
+      if (b.destroyed) {
+        blipEl.setAttribute('opacity', '0');
+        continue;
+      }
+      const px = 68 + b.nx * 46;
+      const py = 68 + b.ny * 46;
+      blipEl.setAttribute('opacity', b.clamped ? '0.88' : '1');
+      blipEl.setAttribute('transform', `translate(${px.toFixed(2)} ${py.toFixed(2)})`);
+      blipEl.setAttribute(
+        'data-blip-mode',
+        b.telegraphing ? 'lock' : b.aiMode,
+      );
+      blipEl.setAttribute('data-clamped', b.clamped ? 'true' : 'false');
+    }
+  }, []);
+
   useEffect(() => {
     document.body.dataset.state = phase;
   }, [phase]);
@@ -101,10 +140,19 @@ export default function App() {
   }, [hud.cameraMode]);
 
   useEffect(() => {
-    if (phase === 'playing' && lastProjectionsRef.current.length > 0) {
-      applyEnemyProjections(lastProjectionsRef.current);
+    document.body.dataset.outcome = hud.gameOutcome ?? '';
+  }, [hud.gameOutcome]);
+
+  useEffect(() => {
+    if (phase === 'playing') {
+      if (lastProjectionsRef.current.length > 0) {
+        applyEnemyProjections(lastProjectionsRef.current);
+      }
+      if (lastRadarRef.current) {
+        applyRadarFrame(lastRadarRef.current);
+      }
     }
-  }, [phase, hud.enemies, applyEnemyProjections]);
+  }, [phase, hud.enemies, applyEnemyProjections, applyRadarFrame]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -130,6 +178,7 @@ export default function App() {
           }
         },
         onTargetsScreenFrame: applyEnemyProjections,
+        onRadarFrame: applyRadarFrame,
         onContextLostChange: (lost) => {
           setContextLost(lost);
         },
@@ -143,7 +192,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [applyEnemyProjections]);
+  }, [applyEnemyProjections, applyRadarFrame]);
 
   const handleStart = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
@@ -278,7 +327,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Active Combat & Telemetry HUD */}
+      {/* Active Combat & Tactical HUD */}
       {phase === 'playing' && (
         <>
           {isGunner && (
@@ -473,126 +522,27 @@ export default function App() {
             )}
           </div>
 
-          <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 sm:p-6">
+          {/* Tidy Perimeter HUD: Top-Right Controls & Bottom-Left Unified Tactical Cluster */}
+          <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 sm:p-5">
+            {/* Top Row: Hostiles Alert / Incoming Hit Banner (left) + View/Reset/Pause Buttons (right) */}
             <div className="flex items-start justify-between gap-4">
-              {/* Top-left tactical speed, headings, Player Armor & Hostiles Remaining stack */}
               <div className="flex flex-col items-start gap-2">
                 <div
-                  className="flex items-baseline gap-5 px-4 py-2.5 bg-[#23251e]/85 border border-[#96896b]/50 text-[#f3ecdc]"
-                  aria-label="Tank Telemetry"
+                  className="flex items-center gap-3 px-3.5 py-2 bg-[#23251e]/85 border border-[#96896b]/55 text-[#f3ecdc]"
+                  data-testid="hostiles-panel"
+                  aria-label="Enemy Tanks Remaining"
                 >
-                  <div className="flex items-baseline gap-1.5">
-                    <span
-                      className="font-display text-3xl font-bold tabular-nums leading-none"
-                      data-testid="hud-speed"
-                    >
-                      {hud.speedKmh}
-                    </span>
-                    <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
-                      {hud.reverse ? 'REV KM/H' : 'KM/H'}
-                    </span>
-                  </div>
-
-                  <div className="w-px h-5 bg-[#96896b]/35 self-center" aria-hidden="true" />
-
-                  <div className="flex items-baseline gap-1.5">
-                    <span
-                      className="font-display text-2xl font-semibold tabular-nums leading-none"
-                      data-testid="hud-heading"
-                    >
-                      {String(hud.headingDeg).padStart(3, '0')}°
-                    </span>
-                    <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
-                      HULL
-                    </span>
-                  </div>
-
-                  <div className="w-px h-5 bg-[#96896b]/35 self-center" aria-hidden="true" />
-
-                  <div className="flex items-baseline gap-1.5">
-                    <span
-                      className="font-display text-2xl font-semibold tabular-nums leading-none text-[#e6b85c]"
-                      data-testid="hud-turret"
-                    >
-                      {String(hud.turretHeadingDeg).padStart(3, '0')}°
-                    </span>
-                    <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
-                      TUR
-                    </span>
-                  </div>
+                  <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
+                    Hostiles
+                  </span>
+                  <span
+                    className="font-display text-sm font-bold tracking-wider uppercase tabular-nums text-[#e6b85c]"
+                    data-testid="hostiles-remaining"
+                  >
+                    {hud.enemiesRemaining} / {hud.enemiesTotal} ACTIVE
+                  </span>
                 </div>
 
-                {/* Player Tank Armor & Hostiles Counter Row */}
-                <div className="flex flex-wrap items-stretch gap-2">
-                  <div
-                    className="w-60 px-3.5 py-2 bg-[#23251e]/85 border border-[#96896b]/50 text-[#f3ecdc]"
-                    data-testid="player-armor-panel"
-                    aria-label="Tank Armor Health"
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <div className="flex items-center gap-1.5">
-                        <svg
-                          viewBox="0 0 24 24"
-                          className="w-3.5 h-3.5 shrink-0 fill-none"
-                          stroke={armorFillColor}
-                          strokeWidth="2.1"
-                          aria-hidden="true"
-                        >
-                          <path d="M12 3 L19 6 V12 C19 16.4 16 19.8 12 21 C8 19.8 5 16.4 5 12 V6 Z" />
-                        </svg>
-                        <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
-                          Armor
-                        </span>
-                      </div>
-                      <div className="flex items-baseline gap-2">
-                        <span
-                          className="font-display text-xs font-bold tracking-wider uppercase tabular-nums text-[#f3ecdc]"
-                          data-testid="player-armor-value"
-                        >
-                          {hud.playerHp} / {hud.playerMaxHp}
-                        </span>
-                        <span
-                          className="font-display text-[10px] font-bold tracking-widest uppercase"
-                          style={{ color: armorFillColor }}
-                        >
-                          {armorStatus}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="relative w-full h-2 bg-[#151712] overflow-hidden">
-                      <div
-                        className="absolute inset-y-0 left-0 bg-[#f4d7a1]/40 transition-[width] duration-300 ease-out"
-                        style={{ width: `${armorPct}%` }}
-                      />
-                      <div
-                        className="relative h-full transition-[width] duration-100 ease-out"
-                        style={{
-                          width: `${armorPct}%`,
-                          backgroundColor: armorFillColor,
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Hostiles Remaining Panel */}
-                  <div
-                    className="px-3.5 py-2 bg-[#23251e]/85 border border-[#96896b]/50 text-[#f3ecdc] flex flex-col justify-between min-w-[7.5rem]"
-                    data-testid="hostiles-panel"
-                    aria-label="Enemy Tanks Remaining"
-                  >
-                    <span className="font-display text-[10px] font-semibold tracking-widest uppercase text-[#c7b896]">
-                      Hostiles
-                    </span>
-                    <span
-                      className="font-display text-sm font-bold tracking-wider uppercase tabular-nums text-[#e6b85c]"
-                      data-testid="hostiles-remaining"
-                    >
-                      {hud.enemiesRemaining} / {hud.enemiesTotal} ACTIVE
-                    </span>
-                  </div>
-                </div>
-
-                {/* Incoming Player Hit Directional Callout */}
                 {hud.playerHitVisible && hud.playerHitArc && (
                   <div
                     data-testid="player-hit-callout"
@@ -605,7 +555,6 @@ export default function App() {
                 )}
               </div>
 
-              {/* Top-right compact Sight toggle, Reset & Pause controls */}
               <div className="flex items-center gap-2 pointer-events-auto">
                 <button
                   type="button"
@@ -657,49 +606,322 @@ export default function App() {
               </div>
             </div>
 
-            {/* Bottom-center Main Gun Reload Indicator + Control Hint */}
-            <div className="flex flex-col items-center gap-2">
+            {/* Bottom Row: Unified Tactical Cluster (Compass/Minimap + Health + Reload + Telemetry) & Controls Hint */}
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              {/* Unified Bottom-Left Combat & Navigation Cluster */}
               <div
-                className="w-64 px-3.5 py-2 bg-[#23251e]/85 border border-[#96896b]/50 text-[#f3ecdc]"
-                data-testid="reload-panel"
-                data-reload-state={hud.reloadReady ? 'ready' : 'reloading'}
+                className="flex items-stretch gap-2.5 bg-[#20221b]/88 border border-[#96896b]/60 p-2.5 text-[#f3ecdc]"
+                data-testid="tactical-hud-cluster"
+                aria-label="Combat Vitals and Tactical Compass"
               >
-                <div className="flex items-center justify-between mb-1.5">
-                  <div className="flex items-center gap-1.5">
-                    <svg viewBox="0 0 24 12" className="w-5 h-2.5 shrink-0" aria-hidden="true">
-                      <path
-                        d="M2 3 H15 L22 6 L15 9 H2 Z"
-                        fill={hud.reloadReady ? '#7da052' : '#e6b85c'}
-                      />
-                    </svg>
-                    <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
-                      Main Gun
-                    </span>
-                  </div>
-                  <span
-                    className={`font-display text-xs font-bold tracking-wider uppercase tabular-nums ${
-                      hud.reloadReady ? 'text-[#9ec26f]' : 'text-[#e6b85c]'
-                    }`}
-                    data-testid="reload-status"
+                {/* Tactical Compass & Relative Enemy Minimap */}
+                <div
+                  className="relative w-[136px] h-[136px] shrink-0 bg-[#161812] border border-[#96896b]/45"
+                  data-testid="tactical-radar"
+                  aria-label="Tactical Compass and Enemy Minimap"
+                >
+                  <svg
+                    viewBox="0 0 136 136"
+                    className="w-full h-full overflow-visible"
+                    aria-hidden="true"
                   >
-                    {hud.reloadReady ? 'Ready' : `Reloading ${hud.reloadRemaining.toFixed(1)}s`}
-                  </span>
+                    {/* Range Rings & Crosshairs */}
+                    <circle
+                      cx="68"
+                      cy="68"
+                      r="46"
+                      fill="none"
+                      stroke="#96896b"
+                      strokeOpacity="0.28"
+                      strokeWidth="1"
+                    />
+                    <circle
+                      cx="68"
+                      cy="68"
+                      r="23"
+                      fill="none"
+                      stroke="#96896b"
+                      strokeOpacity="0.22"
+                      strokeWidth="1"
+                      strokeDasharray="3 3"
+                    />
+                    <line
+                      x1="20"
+                      y1="68"
+                      x2="116"
+                      y2="68"
+                      stroke="#96896b"
+                      strokeOpacity="0.16"
+                      strokeWidth="1"
+                    />
+                    <line
+                      x1="68"
+                      y1="20"
+                      x2="68"
+                      y2="116"
+                      stroke="#96896b"
+                      strokeOpacity="0.16"
+                      strokeWidth="1"
+                    />
+
+                    {/* Turret Sight / Aim Cone (Always Up = Turret Facing) */}
+                    <polygon
+                      points="68,68 47,25 89,25"
+                      fill="#9ec26f"
+                      fillOpacity="0.13"
+                    />
+                    <line
+                      x1="68"
+                      y1="68"
+                      x2="68"
+                      y2="20"
+                      stroke="#9ec26f"
+                      strokeOpacity="0.65"
+                      strokeWidth="1.2"
+                    />
+
+                    {/* Rotating Cardinal Compass Ring (N/E/S/W) */}
+                    <g ref={compassRingRef} data-testid="radar-compass-ring">
+                      <line x1="68" y1="16" x2="68" y2="21" stroke="#e6b85c" strokeWidth="1.6" />
+                      <text
+                        x="68"
+                        y="13"
+                        textAnchor="middle"
+                        fill="#e6b85c"
+                        fontSize="9"
+                        fontWeight="700"
+                        fontFamily="var(--font-display)"
+                      >
+                        N
+                      </text>
+                      <text
+                        x="124"
+                        y="71"
+                        textAnchor="middle"
+                        fill="#b8ad94"
+                        fontSize="8"
+                        fontWeight="600"
+                        fontFamily="var(--font-display)"
+                      >
+                        E
+                      </text>
+                      <text
+                        x="68"
+                        y="129"
+                        textAnchor="middle"
+                        fill="#b8ad94"
+                        fontSize="8"
+                        fontWeight="600"
+                        fontFamily="var(--font-display)"
+                      >
+                        S
+                      </text>
+                      <text
+                        x="12"
+                        y="71"
+                        textAnchor="middle"
+                        fill="#b8ad94"
+                        fontSize="8"
+                        fontWeight="600"
+                        fontFamily="var(--font-display)"
+                      >
+                        W
+                      </text>
+                    </g>
+
+                    {/* Player Tank Hull Chevron (Rotates Relative to Turret) */}
+                    <g ref={radarHullRef} data-testid="radar-hull-indicator">
+                      <polygon
+                        points="68,61 73,74 68,71 63,74"
+                        fill="#8fa864"
+                        stroke="#141611"
+                        strokeWidth="1"
+                      />
+                    </g>
+
+                    {/* Relative Enemy Tank Blips */}
+                    {hud.enemies.map((enemy) => {
+                      const isAlert = enemy.telegraphing || enemy.aiMode === 'engage';
+                      const fill = enemy.telegraphing
+                        ? '#ff5e36'
+                        : enemy.aiMode === 'engage'
+                          ? '#e87d3a'
+                          : '#e6b85c';
+                      return (
+                        <g
+                          key={enemy.id}
+                          ref={(el) => {
+                            radarBlipRefs.current[enemy.id] = el;
+                          }}
+                          data-testid={`radar-blip-${enemy.id}`}
+                          data-blip-mode={enemy.telegraphing ? 'lock' : enemy.aiMode}
+                          opacity={enemy.destroyed ? 0 : 1}
+                        >
+                          {isAlert && !enemy.destroyed && (
+                            <circle
+                              r="6.2"
+                              fill="none"
+                              stroke={fill}
+                              strokeOpacity="0.65"
+                              strokeWidth="1.1"
+                            />
+                          )}
+                          <circle
+                            r="3.4"
+                            fill={fill}
+                            stroke="#141611"
+                            strokeWidth="1.1"
+                          />
+                        </g>
+                      );
+                    })}
+                  </svg>
                 </div>
-                <div className="w-full h-1.5 bg-[#151712] overflow-hidden">
+
+                {/* Right Stack: Health (Armor), Main Gun Reload & Driving Telemetry */}
+                <div className="w-60 flex flex-col justify-between gap-2">
+                  {/* Armor / Health */}
                   <div
-                    ref={reloadBarRef}
-                    data-testid="reload-bar"
-                    className="h-full origin-left"
-                    style={{
-                      transform: 'scaleX(1)',
-                      backgroundColor: '#7da052',
-                    }}
-                  />
+                    className="bg-[#181a14]/90 border border-[#96896b]/35 px-3 py-2"
+                    data-testid="player-armor-panel"
+                    aria-label="Tank Armor Health"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <svg
+                          viewBox="0 0 24 24"
+                          className="w-3.5 h-3.5 shrink-0 fill-none"
+                          stroke={armorFillColor}
+                          strokeWidth="2.1"
+                          aria-hidden="true"
+                        >
+                          <path d="M12 3 L19 6 V12 C19 16.4 16 19.8 12 21 C8 19.8 5 16.4 5 12 V6 Z" />
+                        </svg>
+                        <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
+                          Armor
+                        </span>
+                      </div>
+                      <div className="flex items-baseline gap-2">
+                        <span
+                          className="font-display text-xs font-bold tracking-wider uppercase tabular-nums text-[#f3ecdc]"
+                          data-testid="player-armor-value"
+                        >
+                          {hud.playerHp} / {hud.playerMaxHp}
+                        </span>
+                        <span
+                          className="font-display text-[10px] font-bold tracking-widest uppercase"
+                          style={{ color: armorFillColor }}
+                        >
+                          {armorStatus}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="relative w-full h-2 bg-[#11130e] overflow-hidden">
+                      <div
+                        className="absolute inset-y-0 left-0 bg-[#f4d7a1]/40 transition-[width] duration-300 ease-out"
+                        style={{ width: `${armorPct}%` }}
+                      />
+                      <div
+                        className="relative h-full transition-[width] duration-100 ease-out"
+                        style={{
+                          width: `${armorPct}%`,
+                          backgroundColor: armorFillColor,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Main Gun Reload */}
+                  <div
+                    className="bg-[#181a14]/90 border border-[#96896b]/35 px-3 py-2"
+                    data-testid="reload-panel"
+                    data-reload-state={hud.reloadReady ? 'ready' : 'reloading'}
+                  >
+                    <div className="flex items-center justify-between mb-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <svg viewBox="0 0 24 12" className="w-5 h-2.5 shrink-0" aria-hidden="true">
+                          <path
+                            d="M2 3 H15 L22 6 L15 9 H2 Z"
+                            fill={hud.reloadReady ? '#7da052' : '#e6b85c'}
+                          />
+                        </svg>
+                        <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
+                          Main Gun
+                        </span>
+                      </div>
+                      <span
+                        className={`font-display text-xs font-bold tracking-wider uppercase tabular-nums ${
+                          hud.reloadReady ? 'text-[#9ec26f]' : 'text-[#e6b85c]'
+                        }`}
+                        data-testid="reload-status"
+                      >
+                        {hud.reloadReady ? 'Ready' : `Reloading ${hud.reloadRemaining.toFixed(1)}s`}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-[#11130e] overflow-hidden">
+                      <div
+                        ref={reloadBarRef}
+                        data-testid="reload-bar"
+                        className="h-full origin-left"
+                        style={{
+                          transform: hud.reloadReady ? 'scaleX(1)' : 'scaleX(0)',
+                          backgroundColor: hud.reloadReady ? '#7da052' : '#e6b85c',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Compact Drive & Compass Strip */}
+                  <div
+                    className="flex items-baseline justify-between gap-2 bg-[#181a14]/90 border border-[#96896b]/35 px-3 py-1.5"
+                    aria-label="Tank Telemetry"
+                  >
+                    <div className="flex items-baseline gap-1">
+                      <span
+                        className="font-display text-base font-bold tabular-nums leading-none"
+                        data-testid="hud-speed"
+                      >
+                        {hud.speedKmh}
+                      </span>
+                      <span className="font-display text-[10px] font-semibold tracking-wider uppercase text-[#c7b896]">
+                        {hud.reverse ? 'REV' : 'KM/H'}
+                      </span>
+                    </div>
+
+                    <div className="w-px h-3.5 bg-[#96896b]/35 self-center" aria-hidden="true" />
+
+                    <div className="flex items-baseline gap-1">
+                      <span
+                        className="font-display text-sm font-semibold tabular-nums leading-none"
+                        data-testid="hud-heading"
+                      >
+                        {String(hud.headingDeg).padStart(3, '0')}°
+                      </span>
+                      <span className="font-display text-[10px] font-semibold tracking-wider uppercase text-[#c7b896]">
+                        HULL
+                      </span>
+                    </div>
+
+                    <div className="w-px h-3.5 bg-[#96896b]/35 self-center" aria-hidden="true" />
+
+                    <div className="flex items-baseline gap-1">
+                      <span
+                        className="font-display text-sm font-semibold tabular-nums leading-none text-[#e6b85c]"
+                        data-testid="hud-turret"
+                      >
+                        {String(hud.turretHeadingDeg).padStart(3, '0')}°
+                      </span>
+                      <span className="font-display text-[10px] font-semibold tracking-wider uppercase text-[#c7b896]">
+                        TUR
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <p className="text-xs font-medium tracking-wide text-[#f3ecdc]/90 bg-[#23251e]/70 px-3 py-1 border border-[#96896b]/35">
-                WASD Drive · Mouse Aim · Left-Click Fire · Right-Click / V Gunner Sight · R Reset · P Pause
+              {/* Bottom-Right Subtle Control Legend */}
+              <p className="hidden md:block text-xs font-medium tracking-wide text-[#f3ecdc]/90 bg-[#23251e]/75 px-3 py-1.5 border border-[#96896b]/40">
+                WASD Drive · Mouse Aim · LMB Fire · RMB / V Sight · R Reset · P Pause
               </p>
             </div>
           </div>
@@ -755,7 +977,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Victory / Defeat Modal */}
+      {/* Win ("Battlefield Secured") / Lose ("Destroyed") Modal */}
       {phase === 'gameover' && (
         <div
           className="fixed inset-0 z-20 flex items-center justify-center bg-[#181914]/65 p-4"
@@ -771,14 +993,19 @@ export default function App() {
                 hud.gameOutcome === 'victory' ? 'text-[#9ec26f]' : 'text-[#e8673a]'
               }`}
             >
-              {hud.gameOutcome === 'victory' ? 'Sector Secured' : 'Armor Breached'}
+              {hud.gameOutcome === 'victory' ? 'Mission Complete' : 'Armor Breached'}
             </span>
             <h2
               id="gameover-title"
-              className="font-display text-3xl font-bold tracking-wider uppercase mt-1 mb-4"
+              className="font-display text-3xl font-bold tracking-wider uppercase mt-1 mb-2"
             >
-              {hud.gameOutcome === 'victory' ? 'All Hostiles Destroyed' : 'Tank Knocked Out'}
+              {hud.gameOutcome === 'victory' ? 'Battlefield Secured' : 'Destroyed'}
             </h2>
+            <p className="text-sm text-[#c7b896] mb-5">
+              {hud.gameOutcome === 'victory'
+                ? 'All hostile armor neutralized across the sector.'
+                : 'Your tank hull was breached by enemy fire.'}
+            </p>
 
             <div className="grid grid-cols-3 gap-2 mb-6">
               <div className="bg-[#1b1d17] border border-[#96896b]/35 px-3 py-2.5">
@@ -811,10 +1038,11 @@ export default function App() {
               <button
                 type="button"
                 data-start="true"
+                data-testid="restart-btn"
                 onClick={handleReset}
                 className="w-full py-2.5 px-4 bg-[#53603c] hover:bg-[#627147] text-[#f6f1e4] font-display font-semibold text-sm tracking-wider uppercase border border-[#2c331f] cursor-pointer transition-colors"
               >
-                {hud.gameOutcome === 'victory' ? 'Play Again' : 'Try Again'}
+                {hud.gameOutcome === 'victory' ? 'Play Again' : 'Restart'}
               </button>
               <button
                 type="button"

@@ -19,6 +19,7 @@ import {
   canFire,
   classifyArmorHitArc,
   computeDirectionalDamage,
+  computeRadarBlips,
   createEnemyTanks,
   createInitialCameraState,
   createInitialReloadState,
@@ -462,4 +463,35 @@ test('player and enemy shells both apply facing-based front/side/rear armor dama
   assert.equal(pRear?.justDestroyed, true);
   assert.equal(player.hp, 0);
   assert.equal(player.destroyed, true);
+});
+
+test('computeRadarBlips projects relative enemy positions and clamps distant targets to rim', () => {
+  const flatGround = () => 0;
+  const enemies = createEnemyTanks(flatGround);
+  enemies[0].x = 0;
+  enemies[0].z = -37.5; // Straight north (-Z), half of 75m range -> (0, -0.5)
+  enemies[1].x = 75;
+  enemies[1].z = 0; // Straight east (+X), at edge of 75m range -> (+1, 0)
+  enemies[2].x = 0;
+  enemies[2].z = 120; // Far south (+Z), beyond 75m -> clamped to (0, +1)
+
+  const blipsFacingNorth = computeRadarBlips(0, 0, 0, enemies, 75);
+  assert.ok(Math.abs(blipsFacingNorth[0].nx) < 1e-4);
+  assert.ok(Math.abs(blipsFacingNorth[0].ny - -0.5) < 1e-4);
+  assert.equal(blipsFacingNorth[0].clamped, false);
+
+  assert.ok(Math.abs(blipsFacingNorth[1].nx - 1.0) < 1e-4);
+  assert.ok(Math.abs(blipsFacingNorth[1].ny) < 1e-4);
+
+  assert.equal(blipsFacingNorth[2].clamped, true);
+  assert.ok(Math.abs(blipsFacingNorth[2].nx) < 1e-4);
+  assert.ok(Math.abs(blipsFacingNorth[2].ny - 1.0) < 1e-4);
+
+  // Rotate reference heading East (yaw = -PI/2): enemy[1] (at +X) is now straight ahead (ny = -1, nx = 0)
+  const blipsFacingEast = computeRadarBlips(0, 0, -Math.PI / 2, enemies, 75);
+  assert.ok(Math.abs(blipsFacingEast[1].nx) < 1e-4);
+  assert.ok(Math.abs(blipsFacingEast[1].ny - -1.0) < 1e-4);
+  // enemy[0] (at -Z) is now to our left (nx = -0.5, ny = 0)
+  assert.ok(Math.abs(blipsFacingEast[0].nx - -0.5) < 1e-4);
+  assert.ok(Math.abs(blipsFacingEast[0].ny) < 1e-4);
 });

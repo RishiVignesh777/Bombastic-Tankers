@@ -1274,3 +1274,71 @@ export function stepShells(
 
   return outImpacts;
 }
+
+export interface RadarBlip {
+  id: string;
+  nx: number; // Normalized [-1..1] right (+X) relative to reference heading
+  ny: number; // Normalized [-1..1] down (+Y = behind, -Y = ahead)
+  distance: number;
+  clamped: boolean;
+  aiMode: 'patrol' | 'engage';
+  telegraphing: boolean;
+  destroyed: boolean;
+}
+
+export const RADAR_PARAMS = {
+  maxRange: 75, // meters to outer radar ring
+} as const;
+
+/**
+ * Projects enemy positions into radar space centered on the player tank and
+ * oriented to `referenceYaw` (typically turretWorldYaw so up = aim direction).
+ * Distant live enemies beyond `maxRange` are clamped onto the outer perimeter ring.
+ */
+export function computeRadarBlips(
+  playerX: number,
+  playerZ: number,
+  referenceYaw: number,
+  enemies: readonly EnemyTankState[],
+  maxRange: number = RADAR_PARAMS.maxRange,
+  out: RadarBlip[] = [],
+): RadarBlip[] {
+  // Forward in world = (-sin(yaw), -cos(yaw)); Right in world = (cos(yaw), -sin(yaw))
+  const sinY = Math.sin(referenceYaw);
+  const cosY = Math.cos(referenceYaw);
+  const fwdX = -sinY;
+  const fwdZ = -cosY;
+  const rightX = cosY;
+  const rightZ = -sinY;
+
+  out.length = enemies.length;
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    const dx = e.x - playerX;
+    const dz = e.z - playerZ;
+    const dist = Math.hypot(dx, dz);
+
+    // Local right & forward distances in meters
+    const localRight = dx * rightX + dz * rightZ;
+    const localFwd = dx * fwdX + dz * fwdZ;
+
+    const clamped = dist > maxRange;
+    const scale = clamped ? 1 / dist : 1 / maxRange;
+
+    // Screen-up (-Y) corresponds to +localFwd
+    const nx = localRight * scale;
+    const ny = -localFwd * scale;
+
+    out[i] = {
+      id: e.id,
+      nx,
+      ny,
+      distance: dist,
+      clamped,
+      aiMode: e.aiMode,
+      telegraphing: e.telegraphTimer > 0 && !e.destroyed,
+      destroyed: e.destroyed,
+    };
+  }
+  return out;
+}
