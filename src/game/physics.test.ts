@@ -12,12 +12,15 @@ import {
   BALLISTICS_PARAMS,
   CAMERA_PARAMS,
   ENEMY_PARAMS,
+  SMOKE_PARAMS,
   ShellImpact,
   ShellState,
+  SmokeCloudState,
   TANK_CLASSES,
   TANK_PARAMS,
   aimAnglesToWorldPoint,
   applyArmoredHit,
+  canDeploySmoke,
   canFire,
   classifyArmorHitArc,
   computeDirectionalDamage,
@@ -25,10 +28,14 @@ import {
   createEnemyTanks,
   createInitialCameraState,
   createInitialReloadState,
+  createInitialSmokeState,
   createInitialTankState,
+  deploySmokeScreen,
   getTankClassSpec,
   hasLineOfSight,
+  isPointInSmoke,
   normalizeAngle,
+  segmentIntersectsSmoke,
   solveArtilleryLaunch,
   spawnArtilleryShell,
   spawnShell,
@@ -37,6 +44,7 @@ import {
   stepGunnerCamera,
   stepReload,
   stepShells,
+  stepSmokeScreen,
   stepTankPhysics,
   stepTurretAim,
   tankHeadingDegrees,
@@ -619,3 +627,76 @@ test('artillery unit stays anchored, fires high-arc indirect shells over cover, 
   assert.equal(shieldedPlayer.hp, shieldedPlayer.maxHp);
 });
 
+test('tactical smoke screen enforces duration & cooldown, blocks LOS, breaks enemy tank lock, and disrupts artillery spotting', () => {
+  const flatGround = () => 0;
+  const smoke = createInitialSmokeState();
+  const cloud: SmokeCloudState = {
+    active: false,
+    x: 0,
+    y: 0,
+    z: 0,
+    radius: SMOKE_PARAMS.radius,
+    age: 0,
+    duration: SMOKE_PARAMS.duration,
+  };
+
+  assert.equal(canDeploySmoke(smoke), true);
+  assert.equal(deploySmokeScreen(smoke, cloud, 0, 0, 0), true);
+  assert.equal(canDeploySmoke(smoke), false, 'smoke cannot be re-deployed during cooldown');
+  assert.equal(deploySmokeScreen(smoke, cloud, 10, 0, 10), false);
+  assert.equal(cloud.active, true);
+  assert.equal(isPointInSmoke(0, 0, [cloud]), true);
+  assert.equal(isPointInSmoke(SMOKE_PARAMS.radius + 2, 0, [cloud]), false);
+
+  // Smoke cloud blocks direct LOS across or inside it
+  assert.equal(hasLineOfSight(0, 0, -25, 0, 0, 25, [], flatGround, [cloud]), false);
+  assert.equal(segmentIntersectsSmoke(0, 0, -25, 0, [cloud]), true);
+
+  // Step halfway through active duration -> cloud still active & on cooldown
+  for (let i = 0; i < 80; i++) {
+    stepSmokeScreen(smoke, cloud, 0.05);
+  }
+  assert.equal(cloud.active, true);
+  assert.equal(canDeploySmoke(smoke), false);
+
+  // Step past 8.0s duration -> cloud dissipates and LOS clears, still on cooldown
+  for (let i = 0; i < 85; i++) {
+    stepSmokeScreen(smoke, cloud, 0.05);
+  }
+  assert.equal(cloud.active, false);
+  assert.equal(canDeploySmoke(smoke), false);
+  assert.equal(hasLineOfSight(0, 0, -25, 0, 0, 25, [], flatGround, [cloud]), true);
+
+  // Step remaining cooldown -> ready again
+  for (let i = 0; i < 130; i++) {
+    stepSmokeScreen(smoke, cloud, 0.05);
+  }
+  assert.equal(canDeploySmoke(smoke), true);
+
+  // Re-deploy smoke on player and verify engaged tank & artillery break telegraph/engagement
+  deploySmokeScreen(smoke, cloud, 0, 0, 0);
+  const player = createInitialTankState(flatGround, 'medium');
+  const enemies = createEnemyTanks(flatGround);
+  const vanguard = enemies[0]; // direct tank within range
+  const arty = enemies.find((e) => e.unitType === 'artillery')!;
+
+  vanguard.aiMode = 'engage';
+  vanguard.losMemoryTimer = ENEMY_PARAMS.losMemoryDuration;
+  vanguard.telegraphTimer = 0.25;
+  vanguard.reloadRemaining = 0;
+
+  arty.aiMode = 'engage';
+  arty.losMemoryTimer = ENEMY_PARAMS.losMemoryDuration;
+  arty.telegraphTimer = 0.4;
+  arty.reloadRemaining = 0;
+
+  // Smoke immediately clears telegraphs and accelerates disengagement (~1.3s at 3.5x decay vs 4.5s)
+  for (let i = 0; i < 30; i++) {
+    const tRes = stepEnemyAI(vanguard, player, [], flatGround, 0.05, () => 0.5, [cloud]);
+    const aRes = stepEnemyAI(arty, player, [], flatGround, 0.05, () => 0.5, [cloud]);
+    assert.equal(tRes.shouldFire, false, 'tank concealed by smoke must not complete shot');
+    assert.equal(aRes.shouldFire, false, 'artillery must not complete barrage while player is in smoke');
+  }
+  assert.equal(vanguard.aiMode, 'patrol', 'tank reverts to patrol quickly when sightline is smoked');
+  assert.equal(arty.aiMode, 'patrol', 'artillery loses spotter lock when player hides in smoke');
+});

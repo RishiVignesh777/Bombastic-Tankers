@@ -19,6 +19,23 @@ export interface ReloadState {
   remaining: number;
 }
 
+export interface SmokeScreenState {
+  duration: number;
+  cooldown: number;
+  activeRemaining: number;
+  cooldownRemaining: number;
+}
+
+export interface SmokeCloudState {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  age: number;
+  duration: number;
+}
+
 export type TankClassId = 'light' | 'medium' | 'heavy';
 
 export interface TankMovementStats {
@@ -235,6 +252,12 @@ export const ARTILLERY_PARAMS = {
   splashRadius: 4.8,
   splashMaxDamage: 28,
   directDamage: 48,
+} as const;
+
+export const SMOKE_PARAMS = {
+  duration: 8.0, // seconds smoke screen conceals
+  cooldown: 14.0, // seconds cooldown from deployment before next use
+  radius: 9.5, // meters screening radius
 } as const;
 
 export const ENEMY_SPAWNS = [
@@ -999,9 +1022,114 @@ export function spawnArtilleryShell(
   return false;
 }
 
+export function createInitialSmokeState(): SmokeScreenState {
+  return {
+    duration: SMOKE_PARAMS.duration,
+    cooldown: SMOKE_PARAMS.cooldown,
+    activeRemaining: 0,
+    cooldownRemaining: 0,
+  };
+}
+
+export function canDeploySmoke(smoke: SmokeScreenState): boolean {
+  return smoke.cooldownRemaining <= 0.0001;
+}
+
+export function deploySmokeScreen(
+  smoke: SmokeScreenState,
+  cloud: SmokeCloudState,
+  x: number,
+  y: number,
+  z: number,
+): boolean {
+  if (!canDeploySmoke(smoke)) return false;
+  smoke.activeRemaining = smoke.duration;
+  smoke.cooldownRemaining = smoke.cooldown;
+  cloud.active = true;
+  cloud.x = x;
+  cloud.y = y;
+  cloud.z = z;
+  cloud.radius = SMOKE_PARAMS.radius;
+  cloud.age = 0;
+  cloud.duration = smoke.duration;
+  return true;
+}
+
+export function stepSmokeScreen(
+  smoke: SmokeScreenState,
+  cloud: SmokeCloudState,
+  rawDt: number,
+): { active: boolean; ready: boolean; concealedChanged?: boolean } {
+  const dt = Math.min(Math.max(rawDt, 0), 0.05);
+  if (dt > 0) {
+    if (smoke.activeRemaining > 0) {
+      smoke.activeRemaining = Math.max(0, smoke.activeRemaining - dt);
+    }
+    if (smoke.cooldownRemaining > 0) {
+      smoke.cooldownRemaining = Math.max(0, smoke.cooldownRemaining - dt);
+    }
+    if (cloud.active) {
+      cloud.age += dt;
+      if (cloud.age >= cloud.duration || smoke.activeRemaining <= 0.0001) {
+        cloud.active = false;
+      }
+    }
+  }
+  return {
+    active: smoke.activeRemaining > 0.0001,
+    ready: canDeploySmoke(smoke),
+  };
+}
+
+export function isPointInSmoke(
+  x: number,
+  z: number,
+  clouds: readonly SmokeCloudState[],
+): boolean {
+  for (let i = 0; i < clouds.length; i++) {
+    const c = clouds[i];
+    if (!c.active) continue;
+    const dx = x - c.x;
+    const dz = z - c.z;
+    if (dx * dx + dz * dz <= c.radius * c.radius) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function segmentIntersectsSmoke(
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  clouds: readonly SmokeCloudState[],
+): boolean {
+  const dx = toX - fromX;
+  const dz = toZ - fromZ;
+  const lenSq = dx * dx + dz * dz;
+  for (let i = 0; i < clouds.length; i++) {
+    const c = clouds[i];
+    if (!c.active) continue;
+    const effR = c.radius * 0.92;
+    if (lenSq < 1e-4) {
+      if (Math.hypot(fromX - c.x, fromZ - c.z) <= effR) return true;
+      continue;
+    }
+    const t = clamp(((c.x - fromX) * dx + (c.z - fromZ) * dz) / lenSq, 0, 1);
+    const closestX = fromX + dx * t;
+    const closestZ = fromZ + dz * t;
+    if (Math.hypot(c.x - closestX, c.z - closestZ) <= effR) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Checks whether an enemy has unobstructed line-of-sight to a target position
- * across static arena obstacles (bunkers, walls, tall boulders) and terrain ridges.
+ * across static arena obstacles (bunkers, walls, tall boulders), terrain ridges,
+ * and active tactical smoke screens.
  */
 export function hasLineOfSight(
   fromX: number,
@@ -1012,11 +1140,17 @@ export function hasLineOfSight(
   toZ: number,
   obstacles: readonly ObstacleCollider[],
   getHeight: (x: number, z: number) => number,
+  smokeClouds: readonly SmokeCloudState[] = [],
 ): boolean {
   const dx = toX - fromX;
   const dz = toZ - fromZ;
   const lenSq = dx * dx + dz * dz;
   if (lenSq < 1e-4) return true;
+
+  // 0. Check smoke screen concealment (blocks sight into, out of, or across the cloud)
+  if (smokeClouds.length > 0 && segmentIntersectsSmoke(fromX, fromZ, toX, toZ, smokeClouds)) {
+    return false;
+  }
 
   // 1. Check solid vertical obstacles (bunkers, walls, boulders tall enough to block turret sight)
   for (let i = 0; i < obstacles.length; i++) {
@@ -1116,6 +1250,7 @@ export function stepEnemyAI(
   getHeight: (x: number, z: number) => number,
   rawDt: number,
   rng: () => number = Math.random,
+  smokeClouds: readonly SmokeCloudState[] = [],
 ): EnemyAiStepResult {
   const result: EnemyAiStepResult = {
     shouldFire: false,
@@ -1144,10 +1279,14 @@ export function stepEnemyAI(
   const toPlayerX = player.x - enemy.x;
   const toPlayerZ = player.z - enemy.z;
   const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
+  const playerInSmoke =
+    smokeClouds.length > 0 && isPointInSmoke(player.x, player.z, smokeClouds);
 
   if (enemy.unitType === 'artillery') {
+    // Smoke breaks forward observation / spotter targeting for indirect artillery
     const inArtilleryBand =
       !player.destroyed &&
+      !playerInSmoke &&
       distToPlayer <= enemy.detectionRange &&
       distToPlayer >= ARTILLERY_PARAMS.minRange;
 
@@ -1155,10 +1294,11 @@ export function stepEnemyAI(
       enemy.aiMode = 'engage';
       enemy.losMemoryTimer = ENEMY_PARAMS.losMemoryDuration;
     } else if (enemy.aiMode === 'engage') {
-      enemy.losMemoryTimer = Math.max(0, enemy.losMemoryTimer - dt);
+      const decayMult = playerInSmoke ? 3.5 : 1.0;
+      enemy.losMemoryTimer = Math.max(0, enemy.losMemoryTimer - dt * decayMult);
+      enemy.telegraphTimer = 0;
       if (enemy.losMemoryTimer <= 0 || player.destroyed) {
         enemy.aiMode = 'patrol';
-        enemy.telegraphTimer = 0;
       }
     }
 
@@ -1262,13 +1402,17 @@ export function stepEnemyAI(
       player.z,
       obstacles,
       getHeight,
+      smokeClouds,
     );
 
   if (clearLos) {
     enemy.aiMode = 'engage';
     enemy.losMemoryTimer = ENEMY_PARAMS.losMemoryDuration;
   } else if (enemy.aiMode === 'engage') {
-    enemy.losMemoryTimer = Math.max(0, enemy.losMemoryTimer - dt);
+    const smokeBlocked =
+      smokeClouds.length > 0 &&
+      segmentIntersectsSmoke(enemy.x, enemy.z, player.x, player.z, smokeClouds);
+    enemy.losMemoryTimer = Math.max(0, enemy.losMemoryTimer - dt * (smokeBlocked ? 3.5 : 1.0));
     if (enemy.losMemoryTimer <= 0 || player.destroyed) {
       enemy.aiMode = 'patrol';
       enemy.telegraphTimer = 0;

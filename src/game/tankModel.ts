@@ -266,7 +266,27 @@ export function buildPlayerTankRig(): PlayerTankRig {
   sightBox.position.set(0.32, 1.98, -0.78);
   sightBox.castShadow = true;
   turretGroup.add(sightBox);
-  disposables.push(cupolaGeo, bustleGeo, sightBoxGeo);
+
+  // Triple-tube tactical smoke discharger banks on turret cheeks
+  const smokeBracketGeo = new THREE.BoxGeometry(0.14, 0.16, 0.26);
+  const smokeTubeGeo = new THREE.CylinderGeometry(0.048, 0.052, 0.26, 8);
+  smokeTubeGeo.rotateX(Math.PI / 2);
+  for (const side of [-1, 1]) {
+    const rack = new THREE.Group();
+    rack.position.set(side * 1.08, 1.62, -0.34);
+    rack.rotation.set(0.28, side * -0.42, 0);
+    const bracket = new THREE.Mesh(smokeBracketGeo, oliveDarkMat);
+    rack.add(bracket);
+    for (let t = -1; t <= 1; t++) {
+      const tube = new THREE.Mesh(smokeTubeGeo, gunmetalMat);
+      tube.position.set(side * 0.06, t * 0.055, -0.1);
+      tube.rotation.y = side * (t * 0.14);
+      tube.rotation.x = 0.16 + Math.abs(t) * 0.08;
+      rack.add(tube);
+    }
+    turretGroup.add(rack);
+  }
+  disposables.push(cupolaGeo, bustleGeo, sightBoxGeo, smokeBracketGeo, smokeTubeGeo);
 
   // 5. Elevating Barrel Assembly + Recoil Slide Group
   const barrelAssembly = new THREE.Group();

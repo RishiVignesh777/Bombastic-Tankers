@@ -285,6 +285,46 @@ class TankSoundEngine {
       osc.stop(start + 0.4);
     });
   }
+
+  public playSmokeDeploy(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Staggered smoke grenade launcher pop thumps
+    [0, 0.065].forEach((offset) => {
+      const t = now + offset;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(165, t);
+      osc.frequency.exponentialRampToValueAtTime(48, t + 0.14);
+      gain.gain.setValueAtTime(0.18, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.18);
+    });
+
+    // Pressurized aerosol smoke hiss
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1350, now + 0.04);
+    filter.frequency.exponentialRampToValueAtTime(420, now + 0.56);
+    filter.Q.value = 0.85;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(0.24, now + 0.08);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.6);
+  }
 }
 
 export const tankSound = new TankSoundEngine();

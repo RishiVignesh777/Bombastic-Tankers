@@ -5,6 +5,7 @@ import { buildPlayerTankRig } from './tankModel';
 import { EnemyTankRig, buildArtilleryRig, buildEnemyTankRig } from './enemyTank';
 import { TreadDustPool } from './dustPool';
 import { BallisticEffectsPool } from './effectsPool';
+import { SmokeScreenPool } from './smokePool';
 import { tankSound } from './sound';
 import { groundHeightAt } from './terrain';
 import {
@@ -18,17 +19,24 @@ import {
   RADAR_PARAMS,
   RadarBlip,
   ReloadState,
+  SMOKE_PARAMS,
   ShellImpact,
+  SmokeCloudState,
+  SmokeScreenState,
   TANK_PARAMS,
   TankClassId,
   TankState,
   aimAnglesToWorldPoint,
+  canDeploySmoke,
   computeRadarBlips,
   createEnemyTanks,
   createInitialCameraState,
   createInitialReloadState,
+  createInitialSmokeState,
   createInitialTankState,
+  deploySmokeScreen,
   getTankClassSpec,
+  isPointInSmoke,
   normalizeAngle,
   spawnArtilleryShell,
   spawnShell,
@@ -37,6 +45,7 @@ import {
   stepGunnerCamera,
   stepReload,
   stepShells,
+  stepSmokeScreen,
   stepTankPhysics,
   stepTurretAim,
   tankHeadingDegrees,
@@ -78,6 +87,11 @@ export interface HudTelemetry {
   cameraMode: CameraMode;
   reloadReady: boolean;
   reloadRemaining: number;
+  smokeActive: boolean;
+  smokeReady: boolean;
+  smokeActiveRemaining: number;
+  smokeCooldownRemaining: number;
+  playerConcealed: boolean;
   playerHp: number;
   playerMaxHp: number;
   playerHitArc: ArmorArc | null;
@@ -93,16 +107,26 @@ export interface HudTelemetry {
   enemies: EnemyHudInfo[];
 }
 
+export interface RadarSmokeBlip {
+  active: boolean;
+  nx: number;
+  ny: number;
+  radiusNorm: number;
+  fade: number;
+}
+
 export interface RadarFrameData {
   turretHeadingDeg: number;
   hullRelativeDeg: number;
   blips: readonly RadarBlip[];
+  smokeBlip: RadarSmokeBlip;
 }
 
 export interface EngineCallbacks {
   onPhaseChange: (phase: GamePhase) => void;
   onHudUpdate: (telemetry: HudTelemetry) => void;
   onReloadBarFrame?: (progress: number, ready: boolean) => void;
+  onSmokeBarFrame?: (progress: number, active: boolean, ready: boolean) => void;
   onTargetsScreenFrame?: (projections: TargetScreenProjection[]) => void;
   onRadarFrame?: (radar: RadarFrameData) => void;
   onContextLostChange?: (lost: boolean) => void;
@@ -235,6 +259,7 @@ export class TankArenaEngine {
   private readonly staticObstacleCount: number;
   private readonly dustPool: TreadDustPool;
   private readonly effectsPool: BallisticEffectsPool;
+  private readonly smokePool: SmokeScreenPool;
   private readonly skyDome: THREE.Mesh;
 
   private phase: GamePhase = 'title';
@@ -244,6 +269,9 @@ export class TankArenaEngine {
   private enemyTanks: EnemyTankState[];
   private camState: ChaseCameraState;
   private reloadState: ReloadState;
+  private smokeState: SmokeScreenState;
+  private readonly smokeCloud: SmokeCloudState;
+  private readonly smokeCloudsScratch: [SmokeCloudState];
   private readonly keysPressed = new Set<string>();
 
   // Cursor aiming state
@@ -279,6 +307,10 @@ export class TankArenaEngine {
   private lastHudCameraMode: CameraMode | '' = '';
   private lastHudReloadReady: boolean | null = null;
   private lastHudReloadTenths = -1;
+  private lastHudSmokeActive: boolean | null = null;
+  private lastHudSmokeReady: boolean | null = null;
+  private lastHudSmokeTenths = -1;
+  private lastHudPlayerConcealed: boolean | null = null;
   private lastHudPlayerHp = -1;
   private lastHudTankClass: TankClassId | '' = '';
   private lastPlayerHitSig = '';
@@ -426,10 +458,24 @@ export class TankArenaEngine {
     this.effectsPool = new BallisticEffectsPool();
     this.scene.add(this.effectsPool.group);
 
+    this.smokePool = new SmokeScreenPool();
+    this.scene.add(this.smokePool.mesh);
+
     const initSpec = getTankClassSpec(this.selectedTankClass);
     this.tankState = createInitialTankState(groundHeightAt, this.selectedTankClass);
     this.camState = createInitialCameraState(this.tankState);
     this.reloadState = createInitialReloadState(initSpec.reloadDuration);
+    this.smokeState = createInitialSmokeState();
+    this.smokeCloud = {
+      active: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      radius: SMOKE_PARAMS.radius,
+      age: 0,
+      duration: SMOKE_PARAMS.duration,
+    };
+    this.smokeCloudsScratch = [this.smokeCloud];
     this.syncTankAndCameraImmediate();
 
     this.onResizeBound = this.handleResize.bind(this);
@@ -474,6 +520,7 @@ export class TankArenaEngine {
     this.emitTargetProjections();
     this.emitRadarFrame();
     this.callbacks.onReloadBarFrame?.(1, true);
+    this.callbacks.onSmokeBarFrame?.(1, false, true);
     this.lastTimestamp = performance.now();
     this.scheduleNextFrame(true);
   }
@@ -586,10 +633,15 @@ export class TankArenaEngine {
     const spec = getTankClassSpec(tankClass);
     this.tankState = createInitialTankState(groundHeightAt, tankClass);
     this.reloadState = createInitialReloadState(spec.reloadDuration);
+    this.smokeState = createInitialSmokeState();
+    this.smokeCloud.active = false;
+    this.smokeCloud.age = 0;
+    this.smokePool.clear();
     this.camState = createInitialCameraState(this.tankState);
     this.syncTankAndCameraImmediate();
     this.emitHud(true);
     this.callbacks.onReloadBarFrame?.(1, true);
+    this.callbacks.onSmokeBarFrame?.(1, false, true);
   }
 
   public resetTank(): void {
@@ -607,6 +659,10 @@ export class TankArenaEngine {
     this.lastPointerX = null;
     this.lastPointerY = null;
     this.reloadState = createInitialReloadState(spec.reloadDuration);
+    this.smokeState = createInitialSmokeState();
+    this.smokeCloud.active = false;
+    this.smokeCloud.age = 0;
+    this.smokePool.clear();
     this.recoilOffset = 0;
     this.flashIntensity = 0;
     this.cameraTrauma = 0;
@@ -629,6 +685,34 @@ export class TankArenaEngine {
     this.emitTargetProjections();
     this.emitRadarFrame();
     this.callbacks.onReloadBarFrame?.(1, true);
+    this.callbacks.onSmokeBarFrame?.(1, false, true);
+  }
+
+  public tryDeploySmoke(): boolean {
+    if (this.phase !== 'playing' || this.tankState.destroyed) return false;
+    if (
+      !deploySmokeScreen(
+        this.smokeState,
+        this.smokeCloud,
+        this.tankState.x,
+        this.tankState.y,
+        this.tankState.z,
+      )
+    ) {
+      return false;
+    }
+
+    this.smokePool.triggerBurst(
+      this.smokeCloud.x,
+      this.smokeCloud.y,
+      this.smokeCloud.z,
+      this.tankState.turretWorldYaw,
+    );
+    tankSound.playSmokeDeploy();
+    this.emitHud(true);
+    this.emitRadarFrame();
+    this.callbacks.onSmokeBarFrame?.(1, true, false);
+    return true;
   }
 
   private tryFireMainGun(): void {
@@ -784,6 +868,10 @@ export class TankArenaEngine {
         this.resetTank();
         return;
       }
+      if (code === 'KeyE' || code === 'Space') {
+        this.tryDeploySmoke();
+        return;
+      }
       if (code === 'KeyV' || code === 'ShiftLeft' || code === 'ShiftRight') {
         this.toggleCameraMode();
         return;
@@ -897,10 +985,38 @@ export class TankArenaEngine {
       ((-this.tankState.turretWorldYaw * 180) / Math.PI + 360) % 360;
     const hullRelativeDeg =
       ((this.tankState.turretWorldYaw - this.tankState.yaw) * 180) / Math.PI;
+
+    let smokeNx = 0;
+    let smokeNy = 0;
+    let smokeFade = 0;
+    if (this.smokeCloud.active) {
+      const sinY = Math.sin(this.tankState.turretWorldYaw);
+      const cosY = Math.cos(this.tankState.turretWorldYaw);
+      const fwdX = -sinY;
+      const fwdZ = -cosY;
+      const rightX = cosY;
+      const rightZ = -sinY;
+      const dx = this.smokeCloud.x - this.tankState.x;
+      const dz = this.smokeCloud.z - this.tankState.z;
+      const localRight = dx * rightX + dz * rightZ;
+      const localFwd = dx * fwdX + dz * fwdZ;
+      smokeNx = localRight / RADAR_PARAMS.maxRange;
+      smokeNy = -localFwd / RADAR_PARAMS.maxRange;
+      const lifeNorm = this.smokeCloud.age / Math.max(0.1, this.smokeCloud.duration);
+      smokeFade = lifeNorm > 0.75 ? Math.max(0, 1 - (lifeNorm - 0.75) / 0.25) : 1;
+    }
+
     this.callbacks.onRadarFrame({
       turretHeadingDeg,
       hullRelativeDeg,
       blips: _radarScratch,
+      smokeBlip: {
+        active: this.smokeCloud.active,
+        nx: smokeNx,
+        ny: smokeNy,
+        radiusNorm: this.smokeCloud.radius / RADAR_PARAMS.maxRange,
+        fade: smokeFade,
+      },
     });
   }
 
@@ -911,6 +1027,17 @@ export class TankArenaEngine {
     const reverse = this.tankState.forwardSpeed < -0.3;
     const reloadReady = this.reloadState.remaining <= 0.0001;
     const reloadTenths = Math.ceil(this.reloadState.remaining * 10);
+    const smokeActive = this.smokeState.activeRemaining > 0.0001;
+    const smokeReady = canDeploySmoke(this.smokeState);
+    const smokeTimerSec = smokeActive
+      ? this.smokeState.activeRemaining
+      : this.smokeState.cooldownRemaining;
+    const smokeTenths = Math.ceil(smokeTimerSec * 10);
+    const playerConcealed = isPointInSmoke(
+      this.tankState.x,
+      this.tankState.z,
+      this.smokeCloudsScratch,
+    );
     const playerHp = Math.round(this.tankState.hp);
     const playerMaxHp = Math.round(this.tankState.maxHp);
     const playerHitVisible = this.tankState.hitCalloutTimer > 0;
@@ -937,6 +1064,10 @@ export class TankArenaEngine {
       this.cameraMode !== this.lastHudCameraMode ||
       reloadReady !== this.lastHudReloadReady ||
       reloadTenths !== this.lastHudReloadTenths ||
+      smokeActive !== this.lastHudSmokeActive ||
+      smokeReady !== this.lastHudSmokeReady ||
+      smokeTenths !== this.lastHudSmokeTenths ||
+      playerConcealed !== this.lastHudPlayerConcealed ||
       playerHp !== this.lastHudPlayerHp ||
       playerHitSig !== this.lastPlayerHitSig ||
       outcomeSig !== this.lastOutcomeSig ||
@@ -949,6 +1080,10 @@ export class TankArenaEngine {
       this.lastHudCameraMode = this.cameraMode;
       this.lastHudReloadReady = reloadReady;
       this.lastHudReloadTenths = reloadTenths;
+      this.lastHudSmokeActive = smokeActive;
+      this.lastHudSmokeReady = smokeReady;
+      this.lastHudSmokeTenths = smokeTenths;
+      this.lastHudPlayerConcealed = playerConcealed;
       this.lastHudPlayerHp = playerHp;
       this.lastPlayerHitSig = playerHitSig;
       this.lastOutcomeSig = outcomeSig;
@@ -977,6 +1112,11 @@ export class TankArenaEngine {
         cameraMode: this.cameraMode,
         reloadReady,
         reloadRemaining: reloadTenths / 10,
+        smokeActive,
+        smokeReady,
+        smokeActiveRemaining: Math.ceil(this.smokeState.activeRemaining * 10) / 10,
+        smokeCooldownRemaining: Math.ceil(this.smokeState.cooldownRemaining * 10) / 10,
+        playerConcealed,
         playerHp,
         playerMaxHp,
         playerHitArc: this.tankState.lastHitArc,
@@ -1084,6 +1224,9 @@ export class TankArenaEngine {
             }
           }
 
+          // Step smoke screen state prior to enemy AI spotting checks
+          const smokeStep = stepSmokeScreen(this.smokeState, this.smokeCloud, sliceDt);
+
           // Step AI enemy units (patrol, detect, engage, reposition, artillery barrage)
           for (let eIdx = 0; eIdx < this.enemyTanks.length; eIdx++) {
             const enemy = this.enemyTanks[eIdx];
@@ -1096,8 +1239,14 @@ export class TankArenaEngine {
               this.enemyObstaclesScratch,
               groundHeightAt,
               sliceDt,
+              Math.random,
+              this.smokeCloudsScratch,
             );
             if (enemy.aiMode !== prevMode || aiRes.telegraphStarted) {
+              combatStateChanged = true;
+            }
+            if (smokeStep.active && enemy.telegraphTimer === 0) {
+              // Ensure HUD clears any prior lock label promptly when smoked
               combatStateChanged = true;
             }
             if (aiRes.shouldFire) {
@@ -1301,7 +1450,21 @@ export class TankArenaEngine {
         }
         this.callbacks.onReloadBarFrame?.(reloadProgress, reloadReady);
 
+        const smokeActive = this.smokeState.activeRemaining > 0.0001;
+        const smokeReady = canDeploySmoke(this.smokeState);
+        const smokeProgress = smokeActive
+          ? this.smokeState.activeRemaining / Math.max(0.1, this.smokeState.duration)
+          : smokeReady
+            ? 1
+            : 1 - this.smokeState.cooldownRemaining / Math.max(0.1, this.smokeState.cooldown);
+        this.callbacks.onSmokeBarFrame?.(
+          THREE.MathUtils.clamp(smokeProgress, 0, 1),
+          smokeActive,
+          smokeReady,
+        );
+
         this.effectsPool.syncVisuals(frameDt, groundHeightAt);
+        this.smokePool.update(frameDt, this.smokeCloud, groundHeightAt);
 
         this.tankRig.updateFromState(
           this.tankState.x,
@@ -1469,6 +1632,7 @@ export class TankArenaEngine {
     }
     this.dustPool.dispose();
     this.effectsPool.dispose();
+    this.smokePool.dispose();
     this.skyDome.geometry.dispose();
     (this.skyDome.material as THREE.Material).dispose();
     if (this.envMap) {

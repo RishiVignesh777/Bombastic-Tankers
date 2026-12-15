@@ -75,9 +75,11 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<TankArenaEngine | null>(null);
   const reloadBarRef = useRef<HTMLDivElement | null>(null);
+  const smokeBarRef = useRef<HTMLDivElement | null>(null);
   const enemyHudRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const compassRingRef = useRef<SVGGElement | null>(null);
   const radarHullRef = useRef<SVGGElement | null>(null);
+  const radarSmokeRef = useRef<SVGCircleElement | null>(null);
   const radarBlipRefs = useRef<Record<string, SVGGElement | null>>({});
   const lastProjectionsRef = useRef<TargetScreenProjection[]>([]);
   const lastRadarRef = useRef<RadarFrameData | null>(null);
@@ -94,6 +96,11 @@ export default function App() {
     cameraMode: 'chase',
     reloadReady: true,
     reloadRemaining: 0,
+    smokeActive: false,
+    smokeReady: true,
+    smokeActiveRemaining: 0,
+    smokeCooldownRemaining: 0,
+    playerConcealed: false,
     playerHp: initialClassSpec.maxHp,
     playerMaxHp: initialClassSpec.maxHp,
     playerHitArc: null,
@@ -139,6 +146,22 @@ export default function App() {
         'transform',
         `rotate(${radar.hullRelativeDeg.toFixed(2)} 68 68)`,
       );
+    }
+    if (radarSmokeRef.current) {
+      if (radar.smokeBlip.active) {
+        const sx = 68 + radar.smokeBlip.nx * 46;
+        const sy = 68 + radar.smokeBlip.ny * 46;
+        const sr = Math.max(4, radar.smokeBlip.radiusNorm * 46);
+        radarSmokeRef.current.setAttribute('cx', sx.toFixed(2));
+        radarSmokeRef.current.setAttribute('cy', sy.toFixed(2));
+        radarSmokeRef.current.setAttribute('r', sr.toFixed(2));
+        radarSmokeRef.current.setAttribute(
+          'opacity',
+          (0.65 * radar.smokeBlip.fade).toFixed(3),
+        );
+      } else {
+        radarSmokeRef.current.setAttribute('opacity', '0');
+      }
     }
     for (let i = 0; i < radar.blips.length; i++) {
       const b = radar.blips[i];
@@ -207,6 +230,16 @@ export default function App() {
             reloadBarRef.current.style.backgroundColor = ready ? '#7da052' : '#e6b85c';
           }
         },
+        onSmokeBarFrame: (progress, active, ready) => {
+          if (smokeBarRef.current) {
+            smokeBarRef.current.style.transform = `scaleX(${progress.toFixed(4)})`;
+            smokeBarRef.current.style.backgroundColor = active
+              ? '#8db4c4'
+              : ready
+                ? '#7da052'
+                : '#c89b54';
+          }
+        },
         onTargetsScreenFrame: applyEnemyProjections,
         onRadarFrame: applyRadarFrame,
         onContextLostChange: (lost) => {
@@ -259,6 +292,11 @@ export default function App() {
   const handleToggleSight = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
     engineRef.current?.toggleCameraMode();
+  }, []);
+
+  const handleDeploySmoke = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
+    e?.currentTarget.blur();
+    engineRef.current?.tryDeploySmoke();
   }, []);
 
   const handleReturnTitle = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
@@ -422,7 +460,7 @@ export default function App() {
 
           <div className="flex justify-center">
             <p className="text-xs sm:text-sm font-medium tracking-wide text-[#2d2c24] bg-[#ebe2cd]/75 px-3.5 py-1.5 border border-[#8e8269]/40">
-              WASD Drive · Mouse Aim · Left-Click Fire · Right-Click / V Gunner Sight · P Pause
+              WASD Drive · Mouse Aim · LMB Fire · RMB / V Sight · E / Space Smoke · P Pause
             </p>
           </div>
         </div>
@@ -645,6 +683,16 @@ export default function App() {
                   </span>
                 </div>
 
+                {hud.playerConcealed && (
+                  <div
+                    data-testid="smoke-concealed-badge"
+                    className="flex items-center gap-2 px-3 py-1 bg-[#1e2629]/90 border border-[#8db4c4]/80 text-[#d7ecf5] font-display text-xs font-bold tracking-widest uppercase"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-[#8db4c4]" aria-hidden="true" />
+                    <span>CONCEALED IN SMOKE · LOS BROKEN</span>
+                  </div>
+                )}
+
                 {hud.playerHitVisible && hud.playerHitArc && (
                   <div
                     data-testid="player-hit-callout"
@@ -720,7 +768,7 @@ export default function App() {
               >
                 {/* Tactical Compass & Relative Enemy Minimap */}
                 <div
-                  className="relative w-[136px] h-[136px] shrink-0 bg-[#161812] border border-[#96896b]/45"
+                  className="relative w-[144px] h-[144px] self-center shrink-0 bg-[#161812] border border-[#96896b]/45"
                   data-testid="tactical-radar"
                   aria-label="Tactical Compass and Enemy Minimap"
                 >
@@ -729,6 +777,11 @@ export default function App() {
                     className="w-full h-full overflow-visible"
                     aria-hidden="true"
                   >
+                    <defs>
+                      <clipPath id="radar-disc-clip">
+                        <circle cx="68" cy="68" r="64" />
+                      </clipPath>
+                    </defs>
                     {/* Range Rings & Crosshairs */}
                     <circle
                       cx="68"
@@ -832,6 +885,22 @@ export default function App() {
                         W
                       </text>
                     </g>
+
+                    {/* Active Smoke Screen Cloud Footprint on Radar */}
+                    <circle
+                      ref={radarSmokeRef}
+                      data-testid="radar-smoke-cloud"
+                      cx="68"
+                      cy="68"
+                      r="6"
+                      clipPath="url(#radar-disc-clip)"
+                      fill="#cad9df"
+                      fillOpacity="0.45"
+                      stroke="#9cc1d0"
+                      strokeWidth="1.2"
+                      strokeDasharray="2.5 2"
+                      opacity="0"
+                    />
 
                     {/* Player Tank Hull Chevron (Rotates Relative to Turret) */}
                     <g ref={radarHullRef} data-testid="radar-hull-indicator">
@@ -995,6 +1064,85 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Tactical Smoke Screen Launcher */}
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={handleDeploySmoke}
+                    disabled={!hud.smokeReady}
+                    data-testid="smoke-panel"
+                    data-smoke-state={
+                      hud.smokeActive ? 'active' : hud.smokeReady ? 'ready' : 'recharging'
+                    }
+                    aria-label="Deploy tactical smoke screen"
+                    className={`pointer-events-auto text-left bg-[#181a14]/90 border px-3 py-1.5 transition-colors ${
+                      hud.smokeActive
+                        ? 'border-[#8db4c4]/80'
+                        : hud.smokeReady
+                          ? 'border-[#96896b]/55 hover:border-[#e6b85c]/80 hover:bg-[#23261d]/95 cursor-pointer'
+                          : 'border-[#96896b]/30 opacity-90 cursor-default'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <div className="flex items-center gap-1.5">
+                        <svg viewBox="0 0 20 14" className="w-4 h-3 shrink-0" aria-hidden="true">
+                          <circle
+                            cx="6.5"
+                            cy="8.5"
+                            r="3.8"
+                            fill={hud.smokeActive ? '#9cc1d0' : hud.smokeReady ? '#8ba263' : '#b89456'}
+                          />
+                          <circle
+                            cx="11.5"
+                            cy="6.5"
+                            r="4.5"
+                            fill={hud.smokeActive ? '#d2e6ee' : hud.smokeReady ? '#a5bf77' : '#d2ad6c'}
+                          />
+                          <circle
+                            cx="15"
+                            cy="9"
+                            r="3.2"
+                            fill={hud.smokeActive ? '#9cc1d0' : hud.smokeReady ? '#8ba263' : '#b89456'}
+                          />
+                        </svg>
+                        <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
+                          Smoke [E]
+                        </span>
+                      </div>
+                      <span
+                        className={`font-display text-[11px] font-bold tracking-wider uppercase tabular-nums ${
+                          hud.smokeActive
+                            ? 'text-[#9cc1d0]'
+                            : hud.smokeReady
+                              ? 'text-[#9ec26f]'
+                              : 'text-[#e6b85c]'
+                        }`}
+                        data-testid="smoke-status"
+                      >
+                        {hud.smokeActive
+                          ? `ACTIVE ${hud.smokeActiveRemaining.toFixed(1)}s`
+                          : hud.smokeReady
+                            ? 'READY'
+                            : `RECHARGING ${hud.smokeCooldownRemaining.toFixed(1)}s`}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-[#11130e] overflow-hidden">
+                      <div
+                        ref={smokeBarRef}
+                        data-testid="smoke-bar"
+                        className="h-full origin-left"
+                        style={{
+                          transform: hud.smokeReady || hud.smokeActive ? 'scaleX(1)' : 'scaleX(0)',
+                          backgroundColor: hud.smokeActive
+                            ? '#8db4c4'
+                            : hud.smokeReady
+                              ? '#7da052'
+                              : '#c89b54',
+                        }}
+                      />
+                    </div>
+                  </button>
+
                   {/* Compact Drive & Compass Strip */}
                   <div
                     className="flex items-baseline justify-between gap-2 bg-[#181a14]/90 border border-[#96896b]/35 px-3 py-1.5"
@@ -1045,7 +1193,7 @@ export default function App() {
 
               {/* Bottom-Right Subtle Control Legend */}
               <p className="hidden md:block text-xs font-medium tracking-wide text-[#f3ecdc]/90 bg-[#23251e]/75 px-3 py-1.5 border border-[#96896b]/40">
-                WASD Drive · Mouse Aim · LMB Fire · RMB / V Sight · R Reset · P Pause
+                WASD Drive · Mouse Aim · LMB Fire · RMB / V Sight · E / Space Smoke · R Reset · P Pause
               </p>
             </div>
           </div>
