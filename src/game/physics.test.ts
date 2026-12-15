@@ -8,11 +8,13 @@ import {
 } from './terrain';
 import {
   ARMOR_PARAMS,
+  ARTILLERY_PARAMS,
   BALLISTICS_PARAMS,
   CAMERA_PARAMS,
   ENEMY_PARAMS,
   ShellImpact,
   ShellState,
+  TANK_CLASSES,
   TANK_PARAMS,
   aimAnglesToWorldPoint,
   applyArmoredHit,
@@ -24,8 +26,11 @@ import {
   createInitialCameraState,
   createInitialReloadState,
   createInitialTankState,
+  getTankClassSpec,
   hasLineOfSight,
   normalizeAngle,
+  solveArtilleryLaunch,
+  spawnArtilleryShell,
   spawnShell,
   stepChaseCamera,
   stepEnemyAI,
@@ -43,6 +48,7 @@ function makeShell(overrides: Partial<ShellState> = {}): ShellState {
     active: false,
     owner: 'player',
     shooterId: 'player',
+    shellKind: 'direct',
     x: 0,
     y: 0,
     z: 0,
@@ -51,6 +57,12 @@ function makeShell(overrides: Partial<ShellState> = {}): ShellState {
     vz: 0,
     age: 0,
     maxAge: 4,
+    damage: ARMOR_PARAMS.shellBaseDamage,
+    targetX: 0,
+    targetY: 0,
+    targetZ: 0,
+    splashRadius: 0,
+    splashMaxDamage: 0,
     ...overrides,
   };
 }
@@ -495,3 +507,115 @@ test('computeRadarBlips projects relative enemy positions and clamps distant tar
   assert.ok(Math.abs(blipsFacingEast[0].nx - -0.5) < 1e-4);
   assert.ok(Math.abs(blipsFacingEast[0].ny) < 1e-4);
 });
+
+test('Light and Heavy tank classes scale speed, armor, reload, and shell damage while Medium stays baseline', () => {
+  const flatGround = () => 0;
+  const light = createInitialTankState(flatGround, 'light');
+  const medium = createInitialTankState(flatGround, 'medium');
+  const heavy = createInitialTankState(flatGround, 'heavy');
+
+  assert.equal(medium.maxHp, ARMOR_PARAMS.playerMaxHp);
+  assert.equal(medium.shellDamage, ARMOR_PARAMS.shellBaseDamage);
+  assert.equal(TANK_CLASSES.medium.maxForwardSpeed, TANK_PARAMS.maxForwardSpeed);
+  assert.equal(TANK_CLASSES.medium.reloadDuration, BALLISTICS_PARAMS.reloadDuration);
+
+  assert.ok(light.maxHp < medium.maxHp && medium.maxHp < heavy.maxHp, 'armor scales light < medium < heavy');
+  assert.ok(
+    TANK_CLASSES.light.reloadDuration < TANK_CLASSES.medium.reloadDuration &&
+      TANK_CLASSES.medium.reloadDuration < TANK_CLASSES.heavy.reloadDuration,
+    'reload scales light < medium < heavy',
+  );
+  assert.ok(
+    light.shellDamage <= medium.shellDamage && medium.shellDamage < heavy.shellDamage,
+    'heavy tank deals more damage per shot',
+  );
+
+  // Compare driving top speed after sustained throttle
+  const lightSpec = getTankClassSpec('light');
+  const heavySpec = getTankClassSpec('heavy');
+  for (let i = 0; i < 60; i++) {
+    stepTankPhysics(light, { throttle: 1, steer: 0 }, [], flatGround, 0.05, lightSpec.maxForwardSpeed, lightSpec);
+    stepTankPhysics(heavy, { throttle: 1, steer: 0 }, [], flatGround, 0.05, heavySpec.maxForwardSpeed, heavySpec);
+  }
+  assert.ok(light.forwardSpeed > heavy.forwardSpeed + 7, 'light tank drives significantly faster than heavy tank');
+
+  // Heavy shell deals 60 * 1.5 = 90 on rear arc vs Medium 60
+  const enemies = createEnemyTanks(flatGround);
+  const target = enemies[0]; // faces +Z
+  const pool: ShellState[] = [makeShell()];
+  const impacts: ShellImpact[] = [];
+  spawnShell(pool, target.x, target.y + 1.2, target.z - 12, 0, 0, 1, 90, 'player', 'player', heavy.shellDamage);
+  for (let i = 0; i < 15; i++) {
+    stepShells(pool, [], flatGround, 0.04, impacts, enemies, heavy);
+    if (impacts.length > 0) break;
+  }
+  assert.equal(impacts[0]?.damage, 90, 'heavy tank shell applies scaled rear armor damage');
+});
+
+test('artillery unit stays anchored, fires high-arc indirect shells over cover, and applies cover-aware splash', () => {
+  const flatGround = () => 0;
+  const enemies = createEnemyTanks(flatGround);
+  const arty = enemies.find((e) => e.unitType === 'artillery');
+  assert.ok(arty, 'arena includes an artillery unit');
+
+  const player = createInitialTankState(flatGround, 'medium');
+  player.x = 0;
+  player.z = 0;
+
+  // Put a solid tall bunker directly between artillery and player — artillery must still engage & fire indirectly!
+  const bunkerWall = [{ x: -12, z: -37, radius: 5.5, height: 4.5 }];
+  const startX = arty!.x;
+  const startZ = arty!.z;
+  arty!.reloadRemaining = 0.25;
+
+  let firedResult: ReturnType<typeof stepEnemyAI> | null = null;
+  for (let i = 0; i < 90; i++) {
+    const res = stepEnemyAI(arty!, player, bunkerWall, flatGround, 0.05, () => 0.5);
+    if (res.shouldFire) {
+      firedResult = res;
+      break;
+    }
+  }
+
+  assert.equal(arty!.aiMode, 'engage', 'artillery detects player from long range even behind cover');
+  assert.ok(Math.hypot(arty!.x - startX, arty!.z - startZ) < 2.5, 'artillery stays mostly stationary');
+  assert.ok(arty!.barrelPitch > 0.55, 'artillery elevates howitzer steeply skyward');
+  assert.ok(firedResult && firedResult.fireKind === 'artillery', 'artillery fires indirect barrage shell');
+
+  // Verify solved trajectory arcs high over a tall wall and lands on target
+  const launch = solveArtilleryLaunch(arty!.x, arty!.y + 2.2, arty!.z, 0, 0, 0);
+  assert.ok(launch.vy > 22 && launch.pitch > 0.65, 'indirect shell has steep upward launch angle');
+
+  const pool: ShellState[] = [makeShell(), makeShell()];
+  const impacts: ShellImpact[] = [];
+  spawnArtilleryShell(pool, arty!.x, arty!.y + 2.4, arty!.z, 3.4, 0, 0, arty!.id);
+
+  let maxHeight = 0;
+  let sawGroundImpact = false;
+  let sawSplashOnExposedPlayer = false;
+  for (let i = 0; i < 120; i++) {
+    if (pool[0].active) maxHeight = Math.max(maxHeight, pool[0].y);
+    stepShells(pool, bunkerWall, flatGround, 0.05, impacts, enemies, player);
+    if (impacts.some((imp) => imp.hitType === 'terrain')) sawGroundImpact = true;
+    if (impacts.some((imp) => imp.hitType === 'player' && imp.isSplash)) sawSplashOnExposedPlayer = true;
+    if (sawGroundImpact) break;
+  }
+  assert.ok(maxHeight > 18, 'artillery shell arcs high overhead');
+  assert.equal(sawGroundImpact, true);
+  assert.equal(sawSplashOnExposedPlayer, true, 'exposed player near impact takes blast splash damage');
+
+  // Now verify bunker obstacle shields player from splash when placed between blast and player
+  const shieldedPlayer = createInitialTankState(flatGround, 'medium');
+  shieldedPlayer.x = 0;
+  shieldedPlayer.z = 0;
+  const coverObstacles = [{ x: 0, z: -2.0, radius: 1.6, height: 3.0 }];
+  spawnArtilleryShell(pool, 0, 12, -3.5, 0, 0, -3.5, arty!.id);
+  let shieldedHit = false;
+  for (let i = 0; i < 50; i++) {
+    stepShells(pool, coverObstacles, flatGround, 0.05, impacts, enemies, shieldedPlayer);
+    if (impacts.some((imp) => imp.hitType === 'player')) shieldedHit = true;
+  }
+  assert.equal(shieldedHit, false, 'bunker/wall cover shields player from nearby artillery splash');
+  assert.equal(shieldedPlayer.hp, shieldedPlayer.maxHp);
+});
+

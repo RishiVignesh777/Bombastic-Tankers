@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildBattlefieldEnvironment } from './environment';
 import { buildPlayerTankRig } from './tankModel';
-import { EnemyTankRig, buildEnemyTankRig } from './enemyTank';
+import { EnemyTankRig, buildArtilleryRig, buildEnemyTankRig } from './enemyTank';
 import { TreadDustPool } from './dustPool';
 import { BallisticEffectsPool } from './effectsPool';
 import { tankSound } from './sound';
@@ -13,12 +13,14 @@ import {
   CameraMode,
   ChaseCameraState,
   EnemyTankState,
+  EnemyUnitType,
   ObstacleCollider,
   RADAR_PARAMS,
   RadarBlip,
   ReloadState,
   ShellImpact,
   TANK_PARAMS,
+  TankClassId,
   TankState,
   aimAnglesToWorldPoint,
   computeRadarBlips,
@@ -26,7 +28,9 @@ import {
   createInitialCameraState,
   createInitialReloadState,
   createInitialTankState,
+  getTankClassSpec,
   normalizeAngle,
+  spawnArtilleryShell,
   spawnShell,
   stepChaseCamera,
   stepEnemyAI,
@@ -45,6 +49,7 @@ export type GameOutcome = 'victory' | 'defeat' | null;
 export interface EnemyHudInfo {
   id: string;
   label: string;
+  unitType: EnemyUnitType;
   hp: number;
   maxHp: number;
   destroyed: boolean;
@@ -65,6 +70,7 @@ export interface TargetScreenProjection {
 }
 
 export interface HudTelemetry {
+  tankClass: TankClassId;
   speedKmh: number;
   headingDeg: number;
   turretHeadingDeg: number;
@@ -76,6 +82,7 @@ export interface HudTelemetry {
   playerMaxHp: number;
   playerHitArc: ArmorArc | null;
   playerHitDamage: number;
+  playerHitIsSplash: boolean;
   playerHitVisible: boolean;
   playerHitFlash: boolean;
   enemiesRemaining: number;
@@ -231,6 +238,7 @@ export class TankArenaEngine {
   private readonly skyDome: THREE.Mesh;
 
   private phase: GamePhase = 'title';
+  private selectedTankClass: TankClassId = 'medium';
   private cameraMode: CameraMode = 'chase';
   private tankState: TankState;
   private enemyTanks: EnemyTankState[];
@@ -253,6 +261,7 @@ export class TankArenaEngine {
   private hitstopTimer = 0;
   private elapsedSec = 0;
   private damageTaken = 0;
+  private playerHitIsSplash = false;
   private gameOutcome: GameOutcome = null;
   private pendingOutcome: GameOutcome = null;
   private outcomeDelayTimer = 0;
@@ -271,6 +280,7 @@ export class TankArenaEngine {
   private lastHudReloadReady: boolean | null = null;
   private lastHudReloadTenths = -1;
   private lastHudPlayerHp = -1;
+  private lastHudTankClass: TankClassId | '' = '';
   private lastPlayerHitSig = '';
   private lastOutcomeSig = '';
   private lastEnemySig = '';
@@ -286,10 +296,16 @@ export class TankArenaEngine {
   private readonly onContextLostBound: (e: Event) => void;
   private readonly onContextRestoredBound: () => void;
 
-  constructor(container: HTMLElement, callbacks: EngineCallbacks, initialPhase: GamePhase = 'title') {
+  constructor(
+    container: HTMLElement,
+    callbacks: EngineCallbacks,
+    initialPhase: GamePhase = 'title',
+    initialTankClass: TankClassId = 'medium',
+  ) {
     this.container = container;
     this.callbacks = callbacks;
     this.phase = initialPhase;
+    this.selectedTankClass = initialTankClass;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -373,7 +389,11 @@ export class TankArenaEngine {
 
     this.enemyTanks = createEnemyTanks(groundHeightAt);
     this.enemyRigs = this.enemyTanks.map((enemy, idx) => {
-      const rig = buildEnemyTankRig(idx % 2 === 0 ? 1 : -1);
+      const tilt = idx % 2 === 0 ? 1 : -1;
+      const rig =
+        enemy.unitType === 'artillery'
+          ? buildArtilleryRig(tilt)
+          : buildEnemyTankRig(tilt);
       rig.syncFromState(enemy);
       this.scene.add(rig.root);
       return rig;
@@ -406,9 +426,10 @@ export class TankArenaEngine {
     this.effectsPool = new BallisticEffectsPool();
     this.scene.add(this.effectsPool.group);
 
-    this.tankState = createInitialTankState(groundHeightAt);
+    const initSpec = getTankClassSpec(this.selectedTankClass);
+    this.tankState = createInitialTankState(groundHeightAt, this.selectedTankClass);
     this.camState = createInitialCameraState(this.tankState);
-    this.reloadState = createInitialReloadState();
+    this.reloadState = createInitialReloadState(initSpec.reloadDuration);
     this.syncTankAndCameraImmediate();
 
     this.onResizeBound = this.handleResize.bind(this);
@@ -560,8 +581,20 @@ export class TankArenaEngine {
     this.emitHud(true);
   }
 
+  public setTankClass(tankClass: TankClassId): void {
+    this.selectedTankClass = tankClass;
+    const spec = getTankClassSpec(tankClass);
+    this.tankState = createInitialTankState(groundHeightAt, tankClass);
+    this.reloadState = createInitialReloadState(spec.reloadDuration);
+    this.camState = createInitialCameraState(this.tankState);
+    this.syncTankAndCameraImmediate();
+    this.emitHud(true);
+    this.callbacks.onReloadBarFrame?.(1, true);
+  }
+
   public resetTank(): void {
-    this.tankState = createInitialTankState(groundHeightAt);
+    const spec = getTankClassSpec(this.selectedTankClass);
+    this.tankState = createInitialTankState(groundHeightAt, this.selectedTankClass);
     this.enemyTanks = createEnemyTanks(groundHeightAt);
     for (let i = 0; i < this.enemyTanks.length; i++) {
       this.enemyRigs[i].syncFromState(this.enemyTanks[i]);
@@ -573,13 +606,14 @@ export class TankArenaEngine {
     this.gunnerTargetPitch = 0.03;
     this.lastPointerX = null;
     this.lastPointerY = null;
-    this.reloadState = createInitialReloadState();
+    this.reloadState = createInitialReloadState(spec.reloadDuration);
     this.recoilOffset = 0;
     this.flashIntensity = 0;
     this.cameraTrauma = 0;
     this.hitstopTimer = 0;
     this.elapsedSec = 0;
     this.damageTaken = 0;
+    this.playerHitIsSplash = false;
     this.gameOutcome = null;
     this.pendingOutcome = null;
     this.outcomeDelayTimer = 0;
@@ -628,6 +662,7 @@ export class TankArenaEngine {
       BALLISTICS_PARAMS.muzzleSpeed,
       'player',
       'player',
+      this.tankState.shellDamage,
     );
 
     this.recoilOffset = 0.48;
@@ -637,7 +672,7 @@ export class TankArenaEngine {
     this.muzzleLight.intensity = 5.0;
 
     tankSound.playCannonFire();
-    this.effectsPool.syncVisuals(0);
+    this.effectsPool.syncVisuals(0, groundHeightAt);
     this.emitHud(true);
     this.callbacks.onReloadBarFrame?.(0, false);
   }
@@ -880,7 +915,7 @@ export class TankArenaEngine {
     const playerMaxHp = Math.round(this.tankState.maxHp);
     const playerHitVisible = this.tankState.hitCalloutTimer > 0;
     const playerHitFlash = this.tankState.hitFlashTimer > 0;
-    const playerHitSig = `${this.tankState.lastHitArc ?? ''}:${this.tankState.lastHitDamage}:${playerHitVisible ? 1 : 0}:${playerHitFlash ? 1 : 0}`;
+    const playerHitSig = `${this.tankState.lastHitArc ?? ''}:${this.tankState.lastHitDamage}:${this.playerHitIsSplash ? 1 : 0}:${playerHitVisible ? 1 : 0}:${playerHitFlash ? 1 : 0}`;
     const outcomeSig = `${this.gameOutcome ?? ''}:${Math.floor(this.elapsedSec)}`;
 
     let enemiesRemaining = 0;
@@ -895,6 +930,7 @@ export class TankArenaEngine {
 
     if (
       force ||
+      this.tankState.tankClass !== this.lastHudTankClass ||
       speedKmh !== this.lastHudSpeed ||
       headingDeg !== this.lastHudHeading ||
       turretHeadingDeg !== this.lastHudTurretHeading ||
@@ -906,6 +942,7 @@ export class TankArenaEngine {
       outcomeSig !== this.lastOutcomeSig ||
       enemySig !== this.lastEnemySig
     ) {
+      this.lastHudTankClass = this.tankState.tankClass;
       this.lastHudSpeed = speedKmh;
       this.lastHudHeading = headingDeg;
       this.lastHudTurretHeading = turretHeadingDeg;
@@ -920,6 +957,7 @@ export class TankArenaEngine {
       const enemies: EnemyHudInfo[] = this.enemyTanks.map((e) => ({
         id: e.id,
         label: e.label,
+        unitType: e.unitType,
         hp: e.hp,
         maxHp: e.maxHp,
         destroyed: e.destroyed,
@@ -931,6 +969,7 @@ export class TankArenaEngine {
       }));
 
       this.callbacks.onHudUpdate({
+        tankClass: this.tankState.tankClass,
         speedKmh,
         headingDeg,
         turretHeadingDeg,
@@ -942,6 +981,7 @@ export class TankArenaEngine {
         playerMaxHp,
         playerHitArc: this.tankState.lastHitArc,
         playerHitDamage: this.tankState.lastHitDamage,
+        playerHitIsSplash: this.playerHitIsSplash,
         playerHitVisible,
         playerHitFlash,
         enemiesRemaining,
@@ -991,6 +1031,7 @@ export class TankArenaEngine {
         const sliceDt = frameDt / subSlices;
 
         let combatStateChanged = false;
+        const classSpec = getTankClassSpec(this.tankState.tankClass);
         for (let s = 0; s < subSlices; s++) {
           this.syncPlayerDrivingObstacles();
           stepTankPhysics(
@@ -999,6 +1040,8 @@ export class TankArenaEngine {
             this.drivingObstacles,
             groundHeightAt,
             sliceDt,
+            classSpec.maxForwardSpeed,
+            classSpec,
           );
 
           if (!this.tankState.destroyed) {
@@ -1022,7 +1065,13 @@ export class TankArenaEngine {
                   _aimPoint.y + gravComp,
                   _aimPoint.z,
                 );
-                stepTurretAim(this.tankState, desired.yaw, desired.pitch, sliceDt);
+                stepTurretAim(
+                  this.tankState,
+                  desired.yaw,
+                  desired.pitch,
+                  sliceDt,
+                  classSpec.turretTraverseSpeed,
+                );
               }
             } else {
               stepTurretAim(
@@ -1030,11 +1079,12 @@ export class TankArenaEngine {
                 this.gunnerTargetYaw,
                 this.gunnerTargetPitch,
                 sliceDt,
+                classSpec.turretTraverseSpeed,
               );
             }
           }
 
-          // Step AI enemy tanks (patrol, detect, engage, reposition, turret track, fire with spread)
+          // Step AI enemy units (patrol, detect, engage, reposition, artillery barrage)
           for (let eIdx = 0; eIdx < this.enemyTanks.length; eIdx++) {
             const enemy = this.enemyTanks[eIdx];
             if (enemy.destroyed) continue;
@@ -1053,28 +1103,48 @@ export class TankArenaEngine {
             if (aiRes.shouldFire) {
               this.enemyRigs[eIdx].syncFromState(enemy);
               this.enemyRigs[eIdx].getMuzzlePose(_muzzlePos, _muzzleDir);
-              const cosP = Math.cos(aiRes.firePitch);
-              const dirX = -Math.sin(aiRes.fireYaw) * cosP;
-              const dirY = Math.sin(aiRes.firePitch);
-              const dirZ = -Math.cos(aiRes.fireYaw) * cosP;
+              const distToEnemy = Math.hypot(
+                enemy.x - this.tankState.x,
+                enemy.z - this.tankState.z,
+              );
+              if (aiRes.fireKind === 'artillery') {
+                spawnArtilleryShell(
+                  this.effectsPool.shells,
+                  _muzzlePos.x,
+                  _muzzlePos.y,
+                  _muzzlePos.z,
+                  aiRes.targetX,
+                  aiRes.targetY,
+                  aiRes.targetZ,
+                  enemy.id,
+                  enemy.shellDamage,
+                );
+                enemy.recoilOffset = 0.58;
+                enemy.flashIntensity = 1.0;
+                tankSound.playArtilleryFire(distToEnemy);
+              } else {
+                const cosP = Math.cos(aiRes.firePitch);
+                const dirX = -Math.sin(aiRes.fireYaw) * cosP;
+                const dirY = Math.sin(aiRes.firePitch);
+                const dirZ = -Math.cos(aiRes.fireYaw) * cosP;
 
-              spawnShell(
-                this.effectsPool.shells,
-                _muzzlePos.x,
-                _muzzlePos.y,
-                _muzzlePos.z,
-                dirX,
-                dirY,
-                dirZ,
-                BALLISTICS_PARAMS.muzzleSpeed,
-                'enemy',
-                enemy.id,
-              );
-              enemy.recoilOffset = 0.45;
-              enemy.flashIntensity = 1.0;
-              tankSound.playEnemyFire(
-                Math.hypot(enemy.x - this.tankState.x, enemy.z - this.tankState.z),
-              );
+                spawnShell(
+                  this.effectsPool.shells,
+                  _muzzlePos.x,
+                  _muzzlePos.y,
+                  _muzzlePos.z,
+                  dirX,
+                  dirY,
+                  dirZ,
+                  BALLISTICS_PARAMS.muzzleSpeed,
+                  'enemy',
+                  enemy.id,
+                  enemy.shellDamage,
+                );
+                enemy.recoilOffset = 0.45;
+                enemy.flashIntensity = 1.0;
+                tankSound.playEnemyFire(distToEnemy);
+              }
               combatStateChanged = true;
             }
           }
@@ -1091,7 +1161,9 @@ export class TankArenaEngine {
           );
           for (let i = 0; i < impacts.length; i++) {
             const impact = impacts[i];
-            this.effectsPool.spawnImpactBurst(impact);
+            if (!impact.isSplash) {
+              this.effectsPool.spawnImpactBurst(impact);
+            }
             if (impact.hitType === 'enemy' && impact.hitArc) {
               combatStateChanged = true;
               tankSound.playTargetHit(impact.hitArc);
@@ -1117,6 +1189,7 @@ export class TankArenaEngine {
               }
             } else if (impact.hitType === 'player' && impact.hitArc) {
               combatStateChanged = true;
+              this.playerHitIsSplash = Boolean(impact.isSplash);
               this.damageTaken += impact.damage ?? 0;
               tankSound.playPlayerHit(impact.hitArc);
               this.cameraTrauma = Math.min(
@@ -1228,7 +1301,7 @@ export class TankArenaEngine {
         }
         this.callbacks.onReloadBarFrame?.(reloadProgress, reloadReady);
 
-        this.effectsPool.syncVisuals(frameDt);
+        this.effectsPool.syncVisuals(frameDt, groundHeightAt);
 
         this.tankRig.updateFromState(
           this.tankState.x,

@@ -12,7 +12,16 @@ import {
   TankArenaEngine,
   TargetScreenProjection,
 } from './game/TankArenaEngine';
-import { ARMOR_PARAMS, ENEMY_SPAWNS } from './game/physics';
+import {
+  ARMOR_PARAMS,
+  ARTILLERY_PARAMS,
+  ENEMY_SPAWNS,
+  TANK_CLASSES,
+  TankClassId,
+  getTankClassSpec,
+} from './game/physics';
+
+const CLASS_ORDER: readonly TankClassId[] = ['light', 'medium', 'heavy'];
 
 function getInitialPhase(): GamePhase {
   if (typeof window !== 'undefined') {
@@ -24,19 +33,35 @@ function getInitialPhase(): GamePhase {
   return 'title';
 }
 
+function getInitialTankClass(): TankClassId {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const cls = params.get('class');
+    if (cls === 'light' || cls === 'medium' || cls === 'heavy') {
+      return cls;
+    }
+  }
+  return 'medium';
+}
+
 function createInitialEnemiesHud(): EnemyHudInfo[] {
-  return ENEMY_SPAWNS.map((s) => ({
-    id: s.id,
-    label: s.label,
-    hp: ARMOR_PARAMS.enemyMaxHp,
-    maxHp: ARMOR_PARAMS.enemyMaxHp,
-    destroyed: false,
-    aiMode: 'patrol',
-    telegraphing: false,
-    lastHitArc: null,
-    lastHitDamage: 0,
-    hitCalloutVisible: false,
-  }));
+  return ENEMY_SPAWNS.map((s) => {
+    const maxHp =
+      s.unitType === 'artillery' ? ARTILLERY_PARAMS.maxHp : ARMOR_PARAMS.enemyMaxHp;
+    return {
+      id: s.id,
+      label: s.label,
+      unitType: s.unitType,
+      hp: maxHp,
+      maxHp,
+      destroyed: false,
+      aiMode: 'patrol',
+      telegraphing: false,
+      lastHitArc: null,
+      lastHitDamage: 0,
+      hitCalloutVisible: false,
+    };
+  });
 }
 
 function formatMissionTime(seconds: number): string {
@@ -58,7 +83,10 @@ export default function App() {
   const lastRadarRef = useRef<RadarFrameData | null>(null);
 
   const [phase, setPhase] = useState<GamePhase>(getInitialPhase);
+  const [selectedClass, setSelectedClass] = useState<TankClassId>(getInitialTankClass);
+  const initialClassSpec = getTankClassSpec(getInitialTankClass());
   const [hud, setHud] = useState<HudTelemetry>({
+    tankClass: initialClassSpec.id,
     speedKmh: 0,
     headingDeg: 0,
     turretHeadingDeg: 0,
@@ -66,10 +94,11 @@ export default function App() {
     cameraMode: 'chase',
     reloadReady: true,
     reloadRemaining: 0,
-    playerHp: ARMOR_PARAMS.playerMaxHp,
-    playerMaxHp: ARMOR_PARAMS.playerMaxHp,
+    playerHp: initialClassSpec.maxHp,
+    playerMaxHp: initialClassSpec.maxHp,
     playerHitArc: null,
     playerHitDamage: 0,
+    playerHitIsSplash: false,
     playerHitVisible: false,
     playerHitFlash: false,
     enemiesRemaining: ENEMY_SPAWNS.length,
@@ -159,6 +188,7 @@ export default function App() {
     if (!container) return;
 
     const initialPhase = getInitialPhase();
+    const initialClass = getInitialTankClass();
     document.body.dataset.state = initialPhase;
 
     const engine = new TankArenaEngine(
@@ -184,6 +214,7 @@ export default function App() {
         },
       },
       initialPhase,
+      initialClass,
     );
 
     engineRef.current = engine;
@@ -193,6 +224,11 @@ export default function App() {
       engineRef.current = null;
     };
   }, [applyEnemyProjections, applyRadarFrame]);
+
+  const handleSelectClass = useCallback((cls: TankClassId) => {
+    setSelectedClass(cls);
+    engineRef.current?.setTankClass(cls);
+  }, []);
 
   const handleStart = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
@@ -251,9 +287,9 @@ export default function App() {
 
       {/* Title Screen Overlay */}
       {phase === 'title' && (
-        <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between px-6 py-8 sm:px-10 sm:py-10">
-          <div className="max-w-xl pointer-events-auto">
-            <div className="flex items-center gap-3.5 mb-3">
+        <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between px-6 py-7 sm:px-10 sm:py-9">
+          <div className="max-w-2xl pointer-events-auto">
+            <div className="flex items-center gap-3.5 mb-2.5">
               <svg
                 viewBox="0 0 48 32"
                 className="w-12 h-8 shrink-0"
@@ -305,9 +341,74 @@ export default function App() {
               </h1>
             </div>
 
-            <p className="text-sm sm:text-base font-medium text-[#3b392e] max-w-md mb-6 leading-relaxed">
-              Open scrubland battlefield. Patrol sectors hold five hostile tanks—use terrain cover, flank exposed side and rear armor, and survive return fire.
+            <p className="text-sm sm:text-base font-medium text-[#3b392e] max-w-xl mb-4 leading-relaxed">
+              Open scrubland battlefield. Five hostile patrol tanks and a distant howitzer battery guard the sector—choose your chassis, flank weak side/rear armor, and use bunkers or ridges to shelter from overhead fire.
             </p>
+
+            {/* Tank Class Selector */}
+            <div className="mb-5">
+              <div className="font-display text-[11px] font-bold tracking-widest uppercase text-[#3b392e] mb-2">
+                Select Vehicle Class
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {CLASS_ORDER.map((clsId) => {
+                  const spec = TANK_CLASSES[clsId];
+                  const active = selectedClass === clsId;
+                  const topSpeedKmh = Math.round(spec.maxForwardSpeed * 3.6);
+                  return (
+                    <button
+                      key={clsId}
+                      type="button"
+                      data-testid={`class-select-${clsId}`}
+                      aria-pressed={active}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        handleSelectClass(clsId);
+                      }}
+                      className={`text-left px-3.5 py-2.5 border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#23251e]/92 border-[#e6b85c] text-[#f6f1e4] shadow-[0_2px_0_#1a1c16]'
+                          : 'bg-[#23251e]/76 hover:bg-[#2c2f26]/88 border-[#96896b]/55 text-[#dfd7c2]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="font-display text-sm font-bold tracking-wider uppercase text-[#f6f1e4]">
+                          {spec.name}
+                        </span>
+                        <span
+                          className={`font-display text-[10px] font-bold tracking-widest uppercase ${
+                            active ? 'text-[#e6b85c]' : 'text-[#b5a88b]'
+                          }`}
+                        >
+                          {active ? 'Selected' : spec.role.split(' ')[0]}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#c7b896] leading-snug mb-2">
+                        {spec.tagline}
+                      </p>
+                      <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] font-display tabular-nums border-t border-[#96896b]/30 pt-1.5">
+                        <div className="flex justify-between">
+                          <span className="text-[#a5997d]">ARM</span>
+                          <span className="font-bold text-[#f3ecdc]">{spec.maxHp}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#a5997d]">SPD</span>
+                          <span className="font-bold text-[#f3ecdc]">{topSpeedKmh}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#a5997d]">DMG</span>
+                          <span className="font-bold text-[#f3ecdc]">{spec.shellDamage}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#a5997d]">RLD</span>
+                          <span className="font-bold text-[#f3ecdc]">{spec.reloadDuration.toFixed(1)}s</span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <button
               type="button"
@@ -315,7 +416,7 @@ export default function App() {
               onClick={handleStart}
               className="px-7 py-3 bg-[#475234] hover:bg-[#55623f] active:bg-[#3b442b] text-[#f6f1e4] font-display font-semibold text-base tracking-wider uppercase border border-[#232819] shadow-[0_3px_0_#232819] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#23251d]"
             >
-              Deploy Tank
+              Deploy {TANK_CLASSES[selectedClass].name} Tank
             </button>
           </div>
 
@@ -378,6 +479,7 @@ export default function App() {
                     enemyHudRefs.current[enemy.id] = el;
                   }}
                   data-testid={`enemy-hud-${enemy.id}`}
+                  data-unit-type={enemy.unitType}
                   data-hp={enemy.hp}
                   data-destroyed={enemy.destroyed ? 'true' : 'false'}
                   data-ai-mode={enemy.aiMode}
@@ -419,7 +521,7 @@ export default function App() {
                         {enemy.destroyed
                           ? 'DESTROYED'
                           : enemy.telegraphing
-                            ? `LOCK · ${enemy.hp}`
+                            ? `${enemy.unitType === 'artillery' ? 'BARRAGE' : 'LOCK'} · ${enemy.hp}`
                             : `${enemy.hp}/${enemy.maxHp}`}
                       </span>
                     </div>
@@ -550,7 +652,9 @@ export default function App() {
                     data-damage={hud.playerHitDamage}
                     className="px-3 py-1 bg-[#2b1410]/90 border border-[#e8673a] text-[#ff9b75] font-display text-xs font-bold tracking-widest uppercase tabular-nums"
                   >
-                    {hud.playerHitArc.toUpperCase()} ARMOR HIT -{hud.playerHitDamage}
+                    {hud.playerHitIsSplash
+                      ? `ARTILLERY SPLASH -${hud.playerHitDamage}`
+                      : `${hud.playerHitArc.toUpperCase()} ARMOR HIT -${hud.playerHitDamage}`}
                   </div>
                 )}
               </div>
@@ -754,6 +858,7 @@ export default function App() {
                             radarBlipRefs.current[enemy.id] = el;
                           }}
                           data-testid={`radar-blip-${enemy.id}`}
+                          data-unit-type={enemy.unitType}
                           data-blip-mode={enemy.telegraphing ? 'lock' : enemy.aiMode}
                           opacity={enemy.destroyed ? 0 : 1}
                         >
@@ -766,12 +871,25 @@ export default function App() {
                               strokeWidth="1.1"
                             />
                           )}
-                          <circle
-                            r="3.4"
-                            fill={fill}
-                            stroke="#141611"
-                            strokeWidth="1.1"
-                          />
+                          {enemy.unitType === 'artillery' ? (
+                            <rect
+                              x="-3.2"
+                              y="-3.2"
+                              width="6.4"
+                              height="6.4"
+                              transform="rotate(45)"
+                              fill={fill}
+                              stroke="#141611"
+                              strokeWidth="1.1"
+                            />
+                          ) : (
+                            <circle
+                              r="3.4"
+                              fill={fill}
+                              stroke="#141611"
+                              strokeWidth="1.1"
+                            />
+                          )}
                         </g>
                       );
                     })}
@@ -779,7 +897,7 @@ export default function App() {
                 </div>
 
                 {/* Right Stack: Health (Armor), Main Gun Reload & Driving Telemetry */}
-                <div className="w-60 flex flex-col justify-between gap-2">
+                <div className="w-72 flex flex-col justify-between gap-2">
                   {/* Armor / Health */}
                   <div
                     className="bg-[#181a14]/90 border border-[#96896b]/35 px-3 py-2"
@@ -787,7 +905,7 @@ export default function App() {
                     aria-label="Tank Armor Health"
                   >
                     <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <svg
                           viewBox="0 0 24 24"
                           className="w-3.5 h-3.5 shrink-0 fill-none"
@@ -800,16 +918,22 @@ export default function App() {
                         <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
                           Armor
                         </span>
-                      </div>
-                      <div className="flex items-baseline gap-2">
                         <span
-                          className="font-display text-xs font-bold tracking-wider uppercase tabular-nums text-[#f3ecdc]"
+                          className="font-display text-[10px] font-bold tracking-widest uppercase text-[#e6b85c] bg-[#2a2c22] px-1.5 py-0.5 border border-[#96896b]/40 leading-none"
+                          data-testid="hud-tank-class"
+                        >
+                          {hud.tankClass.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="flex items-baseline gap-2 shrink-0 whitespace-nowrap">
+                        <span
+                          className="font-display text-xs font-bold tracking-wider uppercase tabular-nums text-[#f3ecdc] whitespace-nowrap"
                           data-testid="player-armor-value"
                         >
                           {hud.playerHp} / {hud.playerMaxHp}
                         </span>
                         <span
-                          className="font-display text-[10px] font-bold tracking-widest uppercase"
+                          className="font-display text-[10px] font-bold tracking-widest uppercase whitespace-nowrap"
                           style={{ color: armorFillColor }}
                         >
                           {armorStatus}

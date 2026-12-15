@@ -179,6 +179,40 @@ class TankSoundEngine {
     noise.stop(now + 0.38);
   }
 
+  public playArtilleryFire(distance = 65): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const atten = Math.max(0.28, Math.min(1.0, 48 / Math.max(18, distance)));
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(76, now);
+    osc.frequency.exponentialRampToValueAtTime(24, now + 0.42);
+    gain.gain.setValueAtTime(0.26 * atten, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.46);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(820, now);
+    filter.frequency.exponentialRampToValueAtTime(95, now + 0.54);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.24 * atten, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.58);
+  }
+
   public playPlayerHit(arc: ArmorArc): void {
     const ctx = this.ensureContext();
     if (!ctx) return;

@@ -19,10 +19,84 @@ export interface ReloadState {
   remaining: number;
 }
 
+export type TankClassId = 'light' | 'medium' | 'heavy';
+
+export interface TankMovementStats {
+  maxForwardSpeed: number;
+  maxReverseSpeed: number;
+  forwardAccel: number;
+  reverseAccel: number;
+  maxTurnRate: number;
+}
+
+export interface TankClassSpec extends TankMovementStats {
+  id: TankClassId;
+  name: string;
+  role: string;
+  tagline: string;
+  maxHp: number;
+  turretTraverseSpeed: number;
+  reloadDuration: number;
+  shellDamage: number;
+}
+
+export const TANK_CLASSES: Record<TankClassId, TankClassSpec> = {
+  light: {
+    id: 'light',
+    name: 'Light',
+    role: 'Scout / Flanker',
+    tagline: 'High speed, agile turret, rapid reload, lighter armor.',
+    maxHp: 75,
+    maxForwardSpeed: 23.5,
+    maxReverseSpeed: -11.0,
+    forwardAccel: 19.5,
+    reverseAccel: 14.0,
+    maxTurnRate: 1.95,
+    turretTraverseSpeed: 3.3,
+    reloadDuration: 2.3,
+    shellDamage: 32,
+  },
+  medium: {
+    id: 'medium',
+    name: 'Medium',
+    role: 'Main Battle Tank',
+    tagline: 'Balanced armor, mobility, and standard 105mm gun.',
+    maxHp: 100,
+    maxForwardSpeed: 18.0,
+    maxReverseSpeed: -8.5,
+    forwardAccel: 14.5,
+    reverseAccel: 11.0,
+    maxTurnRate: 1.55,
+    turretTraverseSpeed: 2.6,
+    reloadDuration: 3.5,
+    shellDamage: 40,
+  },
+  heavy: {
+    id: 'heavy',
+    name: 'Heavy',
+    role: 'Assault Breakthrough',
+    tagline: 'Heavy plating and high-damage cannon; slower hull & reload.',
+    maxHp: 150,
+    maxForwardSpeed: 13.5,
+    maxReverseSpeed: -6.5,
+    forwardAccel: 10.5,
+    reverseAccel: 8.5,
+    maxTurnRate: 1.22,
+    turretTraverseSpeed: 2.05,
+    reloadDuration: 4.8,
+    shellDamage: 60,
+  },
+};
+
+export function getTankClassSpec(tankClass: TankClassId = 'medium'): TankClassSpec {
+  return TANK_CLASSES[tankClass] ?? TANK_CLASSES.medium;
+}
+
 export interface ShellState {
   active: boolean;
   owner: 'player' | 'enemy';
   shooterId: string;
+  shellKind: 'direct' | 'artillery';
   x: number;
   y: number;
   z: number;
@@ -31,6 +105,12 @@ export interface ShellState {
   vz: number;
   age: number;
   maxAge: number;
+  damage: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  splashRadius: number;
+  splashMaxDamage: number;
 }
 
 export type ArmorArc = 'front' | 'side' | 'rear';
@@ -40,6 +120,8 @@ export interface ShellImpact {
   y: number;
   z: number;
   hitType: 'terrain' | 'obstacle' | 'enemy' | 'player';
+  shellKind?: 'direct' | 'artillery';
+  isSplash?: boolean;
   targetId?: string;
   hitArc?: ArmorArc;
   damage?: number;
@@ -55,6 +137,8 @@ export interface ArmoredEntity {
 }
 
 export interface TankState extends ArmoredEntity {
+  tankClass: TankClassId;
+  shellDamage: number;
   y: number;
   turretWorldYaw: number; // Independent turret world yaw (radians around +Y)
   barrelPitch: number; // Barrel elevation (radians, + = up, - = down)
@@ -73,6 +157,8 @@ export interface TankState extends ArmoredEntity {
   hitCalloutTimer: number;
 }
 
+export type EnemyUnitType = 'tank' | 'artillery';
+
 export interface EnemyWaypoint {
   x: number;
   z: number;
@@ -81,6 +167,7 @@ export interface EnemyWaypoint {
 export interface EnemyTankState extends TankState {
   id: string;
   label: string;
+  unitType: EnemyUnitType;
   radius: number;
   koProgress: number;
   recoilOffset: number;
@@ -90,6 +177,7 @@ export interface EnemyTankState extends TankState {
   waypointIndex: number;
   detectionRange: number;
   preferredRange: number;
+  maxBarrelPitch: number;
   losMemoryTimer: number;
   reloadRemaining: number;
   reloadDuration: number;
@@ -132,10 +220,28 @@ export const ENEMY_PARAMS = {
   losMemoryDuration: 3.2,
 } as const;
 
+export const ARTILLERY_PARAMS = {
+  maxHp: 80,
+  detectionRange: 95.0,
+  minRange: 12.0,
+  preferredRange: 68.0,
+  patrolSpeed: 1.4,
+  engageSpeed: 1.6,
+  turretTraverseSpeed: 1.25,
+  reloadDuration: 6.2,
+  telegraphDuration: 0.85,
+  maxBarrelPitch: 1.15, // ~66 deg indirect fire elevation
+  scatterRadius: 5.5,
+  splashRadius: 4.8,
+  splashMaxDamage: 28,
+  directDamage: 48,
+} as const;
+
 export const ENEMY_SPAWNS = [
   {
     id: 'enemy-1',
     label: 'Vanguard-1',
+    unitType: 'tank' as EnemyUnitType,
     x: -6,
     z: -38,
     yaw: Math.PI,
@@ -148,6 +254,7 @@ export const ENEMY_SPAWNS = [
   {
     id: 'enemy-2',
     label: 'Jackal-2',
+    unitType: 'tank' as EnemyUnitType,
     x: 36,
     z: -22,
     yaw: 1.15,
@@ -160,6 +267,7 @@ export const ENEMY_SPAWNS = [
   {
     id: 'enemy-3',
     label: 'Dune-3',
+    unitType: 'tank' as EnemyUnitType,
     x: -40,
     z: -28,
     yaw: -1.1,
@@ -172,6 +280,7 @@ export const ENEMY_SPAWNS = [
   {
     id: 'enemy-4',
     label: 'Bastion-4',
+    unitType: 'tank' as EnemyUnitType,
     x: 16,
     z: -54,
     yaw: 2.7,
@@ -184,6 +293,7 @@ export const ENEMY_SPAWNS = [
   {
     id: 'enemy-5',
     label: 'Scorpion-5',
+    unitType: 'tank' as EnemyUnitType,
     x: -28,
     z: 48,
     yaw: -0.35,
@@ -192,6 +302,19 @@ export const ENEMY_SPAWNS = [
       { x: 6, z: 46 },
     ],
     initialReload: 2.8,
+  },
+  {
+    id: 'enemy-6',
+    label: 'Howitzer-6',
+    unitType: 'artillery' as EnemyUnitType,
+    x: -24,
+    z: -74,
+    yaw: -0.25,
+    waypoints: [
+      { x: -24, z: -74 },
+      { x: -20, z: -75 },
+    ],
+    initialReload: 4.0,
   },
 ] as const;
 
@@ -235,8 +358,14 @@ export function normalizeAngle(angle: number): number {
   return a;
 }
 
-export function createInitialTankState(getHeight: (x: number, z: number) => number): TankState {
+export function createInitialTankState(
+  getHeight: (x: number, z: number) => number,
+  tankClass: TankClassId = 'medium',
+): TankState {
+  const spec = getTankClassSpec(tankClass);
   return {
+    tankClass: spec.id,
+    shellDamage: spec.shellDamage,
     x: 0,
     y: getHeight(0, 0),
     z: 0,
@@ -248,8 +377,8 @@ export function createInitialTankState(getHeight: (x: number, z: number) => numb
     pitch: 0,
     roll: 0,
     trackDistance: 0,
-    hp: ARMOR_PARAMS.playerMaxHp,
-    maxHp: ARMOR_PARAMS.playerMaxHp,
+    hp: spec.maxHp,
+    maxHp: spec.maxHp,
     halfWidth: 1.75,
     halfLength: 2.55,
     height: 2.35,
@@ -264,46 +393,62 @@ export function createInitialTankState(getHeight: (x: number, z: number) => numb
 export function createEnemyTanks(
   getHeight: (x: number, z: number) => number,
 ): EnemyTankState[] {
-  return ENEMY_SPAWNS.map((spawn, idx) => ({
-    id: spawn.id,
-    label: spawn.label,
-    x: spawn.x,
-    y: getHeight(spawn.x, spawn.z),
-    z: spawn.z,
-    yaw: spawn.yaw,
-    turretWorldYaw: spawn.yaw,
-    barrelPitch: 0.02,
-    forwardSpeed: 0,
-    angularVelocity: 0,
-    pitch: 0,
-    roll: 0,
-    trackDistance: 0,
-    hp: ARMOR_PARAMS.enemyMaxHp,
-    maxHp: ARMOR_PARAMS.enemyMaxHp,
-    halfWidth: 1.75,
-    halfLength: 2.55,
-    radius: 2.5,
-    height: 2.4,
-    destroyed: false,
-    hitFlashTimer: 0,
-    koProgress: 0,
-    lastHitArc: null,
-    lastHitDamage: 0,
-    hitCalloutTimer: 0,
-    recoilOffset: 0,
-    flashIntensity: 0,
-    aiMode: 'patrol',
-    waypoints: spawn.waypoints,
-    waypointIndex: 1,
-    detectionRange: ENEMY_PARAMS.detectionRange,
-    preferredRange: ENEMY_PARAMS.preferredRange,
-    losMemoryTimer: 0,
-    reloadRemaining: spawn.initialReload,
-    reloadDuration: ENEMY_PARAMS.reloadDuration,
-    telegraphTimer: 0,
-    strafeSign: idx % 2 === 0 ? 1 : -1,
-    strafeSwitchTimer: 2.6 + idx * 0.4,
-  }));
+  return ENEMY_SPAWNS.map((spawn, idx) => {
+    const isArtillery = spawn.unitType === 'artillery';
+    const maxHp = isArtillery ? ARTILLERY_PARAMS.maxHp : ARMOR_PARAMS.enemyMaxHp;
+    return {
+      id: spawn.id,
+      label: spawn.label,
+      unitType: spawn.unitType,
+      tankClass: 'medium',
+      shellDamage: isArtillery ? ARTILLERY_PARAMS.directDamage : ARMOR_PARAMS.shellBaseDamage,
+      x: spawn.x,
+      y: getHeight(spawn.x, spawn.z),
+      z: spawn.z,
+      yaw: spawn.yaw,
+      turretWorldYaw: spawn.yaw,
+      barrelPitch: isArtillery ? 0.82 : 0.02,
+      forwardSpeed: 0,
+      angularVelocity: 0,
+      pitch: 0,
+      roll: 0,
+      trackDistance: 0,
+      hp: maxHp,
+      maxHp,
+      halfWidth: 1.75,
+      halfLength: 2.55,
+      radius: 2.5,
+      height: isArtillery ? 2.55 : 2.4,
+      destroyed: false,
+      hitFlashTimer: 0,
+      koProgress: 0,
+      lastHitArc: null,
+      lastHitDamage: 0,
+      hitCalloutTimer: 0,
+      recoilOffset: 0,
+      flashIntensity: 0,
+      aiMode: 'patrol',
+      waypoints: spawn.waypoints,
+      waypointIndex: 1,
+      detectionRange: isArtillery
+        ? ARTILLERY_PARAMS.detectionRange
+        : ENEMY_PARAMS.detectionRange,
+      preferredRange: isArtillery
+        ? ARTILLERY_PARAMS.preferredRange
+        : ENEMY_PARAMS.preferredRange,
+      maxBarrelPitch: isArtillery
+        ? ARTILLERY_PARAMS.maxBarrelPitch
+        : TANK_PARAMS.maxBarrelPitch,
+      losMemoryTimer: 0,
+      reloadRemaining: spawn.initialReload,
+      reloadDuration: isArtillery
+        ? ARTILLERY_PARAMS.reloadDuration
+        : ENEMY_PARAMS.reloadDuration,
+      telegraphTimer: 0,
+      strafeSign: idx % 2 === 0 ? 1 : -1,
+      strafeSwitchTimer: 2.6 + idx * 0.4,
+    };
+  });
 }
 
 /**
@@ -440,6 +585,7 @@ export function stepTurretAim(
   targetBarrelPitch: number,
   rawDt: number,
   traverseSpeed: number = TANK_PARAMS.turretTraverseSpeed,
+  maxPitch: number = TANK_PARAMS.maxBarrelPitch,
 ): void {
   const dt = Math.min(Math.max(rawDt, 0), 0.05);
   if (dt <= 0) return;
@@ -450,7 +596,7 @@ export function stepTurretAim(
   const clampedPitch = clamp(
     targetBarrelPitch,
     TANK_PARAMS.minBarrelPitch,
-    TANK_PARAMS.maxBarrelPitch,
+    maxPitch,
   );
   const maxPitchStep = TANK_PARAMS.barrelElevateSpeed * dt;
   const pitchDiff = clampedPitch - state.barrelPitch;
@@ -472,9 +618,16 @@ export function stepTankPhysics(
   getHeight: (x: number, z: number) => number,
   rawDt: number,
   maxForwardSpeed: number = TANK_PARAMS.maxForwardSpeed,
+  movementStats?: Partial<TankMovementStats>,
 ): void {
   const dt = Math.min(Math.max(rawDt, 0), 0.05);
   if (dt <= 0) return;
+
+  const effMaxForward = movementStats?.maxForwardSpeed ?? maxForwardSpeed;
+  const effMaxReverse = movementStats?.maxReverseSpeed ?? TANK_PARAMS.maxReverseSpeed;
+  const effForwardAccel = movementStats?.forwardAccel ?? TANK_PARAMS.forwardAccel;
+  const effReverseAccel = movementStats?.reverseAccel ?? TANK_PARAMS.reverseAccel;
+  const effMaxTurnRate = movementStats?.maxTurnRate ?? TANK_PARAMS.maxTurnRate;
 
   const throttle = clamp(input.throttle, -1, 1);
   const steer = clamp(input.steer, -1, 1);
@@ -489,14 +642,14 @@ export function stepTankPhysics(
       const sign = throttle > 0 ? 1 : -1;
       state.forwardSpeed += sign * TANK_PARAMS.brakeDecel * dt;
     } else if (throttle > 0) {
-      state.forwardSpeed += throttle * TANK_PARAMS.forwardAccel * dt;
+      state.forwardSpeed += throttle * effForwardAccel * dt;
     } else {
-      state.forwardSpeed += throttle * TANK_PARAMS.reverseAccel * dt;
+      state.forwardSpeed += throttle * effReverseAccel * dt;
     }
     state.forwardSpeed = clamp(
       state.forwardSpeed,
-      TANK_PARAMS.maxReverseSpeed,
-      maxForwardSpeed,
+      effMaxReverse,
+      effMaxForward,
     );
   } else {
     state.forwardSpeed *= Math.exp(-TANK_PARAMS.coastDrag * dt);
@@ -507,7 +660,7 @@ export function stepTankPhysics(
 
   // 2. Angular velocity (tank-style hull rotation with rotational inertia)
   if (Math.abs(steer) > 0.01) {
-    const targetAngular = steer * TANK_PARAMS.maxTurnRate;
+    const targetAngular = steer * effMaxTurnRate;
     const diff = targetAngular - state.angularVelocity;
     const step = clamp(diff, -TANK_PARAMS.turnAccel * dt, TANK_PARAMS.turnAccel * dt);
     state.angularVelocity += step;
@@ -739,6 +892,7 @@ export function spawnShell(
   speed: number = BALLISTICS_PARAMS.muzzleSpeed,
   owner: 'player' | 'enemy' = 'player',
   shooterId = 'player',
+  damage: number = ARMOR_PARAMS.shellBaseDamage,
 ): boolean {
   const len = Math.hypot(dirX, dirY, dirZ);
   if (len < 1e-6) return false;
@@ -749,6 +903,7 @@ export function spawnShell(
       s.active = true;
       s.owner = owner;
       s.shooterId = shooterId;
+      s.shellKind = 'direct';
       s.x = muzzleX;
       s.y = muzzleY;
       s.z = muzzleZ;
@@ -757,6 +912,87 @@ export function spawnShell(
       s.vz = dirZ * inv * speed;
       s.age = 0;
       s.maxAge = BALLISTICS_PARAMS.maxFlightTime;
+      s.damage = damage;
+      s.targetX = 0;
+      s.targetY = 0;
+      s.targetZ = 0;
+      s.splashRadius = 0;
+      s.splashMaxDamage = 0;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Solves initial velocity vector for a high-arc indirect artillery shell
+ * landing at (targetX, targetY, targetZ) under BALLISTICS_PARAMS.gravity.
+ */
+export function solveArtilleryLaunch(
+  muzzleX: number,
+  muzzleY: number,
+  muzzleZ: number,
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+  gravity: number = BALLISTICS_PARAMS.gravity,
+): { vx: number; vy: number; vz: number; flightTime: number; yaw: number; pitch: number } {
+  const dx = targetX - muzzleX;
+  const dz = targetZ - muzzleZ;
+  const dy = targetY - muzzleY;
+  const horizDist = Math.hypot(dx, dz);
+  const flightTime = clamp(2.1 + horizDist * 0.022, 2.2, 4.2);
+  const vx = dx / flightTime;
+  const vz = dz / flightTime;
+  const vy = (dy + 0.5 * gravity * flightTime * flightTime) / flightTime;
+  const horizSpeed = Math.max(0.01, Math.hypot(vx, vz));
+  const yaw = Math.atan2(-vx, -vz);
+  const pitch = Math.atan2(vy, horizSpeed);
+  return { vx, vy, vz, flightTime, yaw, pitch };
+}
+
+export function spawnArtilleryShell(
+  pool: ShellState[],
+  muzzleX: number,
+  muzzleY: number,
+  muzzleZ: number,
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+  shooterId: string,
+  directDamage: number = ARTILLERY_PARAMS.directDamage,
+  splashRadius: number = ARTILLERY_PARAMS.splashRadius,
+  splashMaxDamage: number = ARTILLERY_PARAMS.splashMaxDamage,
+): boolean {
+  const launch = solveArtilleryLaunch(
+    muzzleX,
+    muzzleY,
+    muzzleZ,
+    targetX,
+    targetY,
+    targetZ,
+  );
+  for (let i = 0; i < pool.length; i++) {
+    const s = pool[i];
+    if (!s.active) {
+      s.active = true;
+      s.owner = 'enemy';
+      s.shooterId = shooterId;
+      s.shellKind = 'artillery';
+      s.x = muzzleX;
+      s.y = muzzleY;
+      s.z = muzzleZ;
+      s.vx = launch.vx;
+      s.vy = launch.vy;
+      s.vz = launch.vz;
+      s.age = 0;
+      s.maxAge = Math.max(5.6, launch.flightTime + 1.4);
+      s.damage = directDamage;
+      s.targetX = targetX;
+      s.targetY = targetY;
+      s.targetZ = targetZ;
+      s.splashRadius = splashRadius;
+      s.splashMaxDamage = splashMaxDamage;
       return true;
     }
   }
@@ -813,19 +1049,65 @@ export function hasLineOfSight(
   return true;
 }
 
+export function hasBlastLineOfSight(
+  fromX: number,
+  fromY: number,
+  fromZ: number,
+  toX: number,
+  toY: number,
+  toZ: number,
+  obstacles: readonly ObstacleCollider[],
+  getHeight: (x: number, z: number) => number,
+): boolean {
+  const dx = toX - fromX;
+  const dz = toZ - fromZ;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-4) return true;
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i];
+    if ((obs.height ?? 2.6) < 1.35) continue;
+    const t = clamp(((obs.x - fromX) * dx + (obs.z - fromZ) * dz) / lenSq, 0, 1);
+    if (t <= 0.02 || t >= 0.98) continue;
+    const closestX = fromX + dx * t;
+    const closestZ = fromZ + dz * t;
+    const dist = Math.hypot(obs.x - closestX, obs.z - closestZ);
+    if (dist < obs.radius * 0.92) {
+      return false;
+    }
+  }
+
+  const startY = fromY + 0.35;
+  const endY = toY + 0.9;
+  const samples = 5;
+  for (let s = 1; s < samples; s++) {
+    const frac = s / samples;
+    const sx = fromX + dx * frac;
+    const sz = fromZ + dz * frac;
+    const lineY = startY + (endY - startY) * frac;
+    if (getHeight(sx, sz) > lineY + 0.35) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export interface EnemyAiStepResult {
   shouldFire: boolean;
+  fireKind: 'direct' | 'artillery';
   fireYaw: number;
   firePitch: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
   telegraphStarted: boolean;
 }
 
 /**
- * Steps a single AI enemy tank:
- * - Patrols its sector waypoints when player is undetected
- * - Detects player within detectionRange + LOS, switches to 'engage'
- * - Turns/repositions dynamically around preferred standoff distance
- * - Tracks player with independent turret and fires with telegraph + random spread
+ * Steps a single AI enemy unit (standard combat tank or stationary/creeping howitzer artillery):
+ * - Tanks patrol waypoints, acquire LOS within 39m, strafe/reposition, and fire direct shells.
+ * - Artillery creeps slowly in its firing nest, detects within 95m without needing horizontal LOS,
+ *   elevates its howitzer skyward, and lobs high-arcing indirect shells near the player.
  */
 export function stepEnemyAI(
   enemy: EnemyTankState,
@@ -837,8 +1119,12 @@ export function stepEnemyAI(
 ): EnemyAiStepResult {
   const result: EnemyAiStepResult = {
     shouldFire: false,
+    fireKind: enemy.unitType === 'artillery' ? 'artillery' : 'direct',
     fireYaw: enemy.turretWorldYaw,
     firePitch: enemy.barrelPitch,
+    targetX: player.x,
+    targetY: player.y,
+    targetZ: player.z,
     telegraphStarted: false,
   };
 
@@ -859,6 +1145,111 @@ export function stepEnemyAI(
   const toPlayerZ = player.z - enemy.z;
   const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
 
+  if (enemy.unitType === 'artillery') {
+    const inArtilleryBand =
+      !player.destroyed &&
+      distToPlayer <= enemy.detectionRange &&
+      distToPlayer >= ARTILLERY_PARAMS.minRange;
+
+    if (inArtilleryBand) {
+      enemy.aiMode = 'engage';
+      enemy.losMemoryTimer = ENEMY_PARAMS.losMemoryDuration;
+    } else if (enemy.aiMode === 'engage') {
+      enemy.losMemoryTimer = Math.max(0, enemy.losMemoryTimer - dt);
+      if (enemy.losMemoryTimer <= 0 || player.destroyed) {
+        enemy.aiMode = 'patrol';
+        enemy.telegraphTimer = 0;
+      }
+    }
+
+    // Minimal creep between nest waypoints while staying mostly anchored
+    const wp = enemy.waypoints[enemy.waypointIndex % enemy.waypoints.length];
+    let goalX = wp.x;
+    let goalZ = wp.z;
+    if (Math.hypot(goalX - enemy.x, goalZ - enemy.z) < 1.5) {
+      enemy.waypointIndex = (enemy.waypointIndex + 1) % enemy.waypoints.length;
+      const nextWp = enemy.waypoints[enemy.waypointIndex];
+      goalX = nextWp.x;
+      goalZ = nextWp.z;
+    }
+
+    let throttle = 0;
+    let steer = 0;
+    const gdx = goalX - enemy.x;
+    const gdz = goalZ - enemy.z;
+    const gDist = Math.hypot(gdx, gdz);
+    if (enemy.aiMode === 'patrol' && gDist > 1.2) {
+      const desiredHullYaw = Math.atan2(-gdx, -gdz);
+      const yawErr = normalizeAngle(desiredHullYaw - enemy.yaw);
+      steer = clamp(yawErr * 1.1, -0.5, 0.5);
+      throttle = Math.abs(yawErr) > 0.7 ? 0.12 : 0.4;
+    } else if (enemy.aiMode === 'engage') {
+      // Gently pivot hull roughly toward player's quadrant without driving out of nest
+      const desiredHullYaw = Math.atan2(-toPlayerX, -toPlayerZ);
+      const yawErr = normalizeAngle(desiredHullYaw - enemy.yaw);
+      steer = Math.abs(yawErr) > 0.14 ? clamp(yawErr * 0.7, -0.45, 0.45) : 0;
+      throttle = 0;
+    }
+
+    stepTankPhysics(
+      enemy,
+      { throttle, steer },
+      obstacles,
+      getHeight,
+      dt,
+      enemy.aiMode === 'engage'
+        ? ARTILLERY_PARAMS.engageSpeed
+        : ARTILLERY_PARAMS.patrolSpeed,
+    );
+
+    const desiredYaw =
+      enemy.aiMode === 'engage' ? Math.atan2(-toPlayerX, -toPlayerZ) : enemy.yaw;
+    const rangeNorm = clamp(distToPlayer / enemy.detectionRange, 0, 1);
+    const desiredPitch =
+      enemy.aiMode === 'engage'
+        ? clamp(0.76 + (1 - rangeNorm) * 0.32, 0.58, ARTILLERY_PARAMS.maxBarrelPitch)
+        : 0.82;
+
+    stepTurretAim(
+      enemy,
+      desiredYaw,
+      desiredPitch,
+      dt,
+      ARTILLERY_PARAMS.turretTraverseSpeed,
+      ARTILLERY_PARAMS.maxBarrelPitch,
+    );
+
+    if (enemy.aiMode === 'engage' && inArtilleryBand) {
+      const turretErr = Math.abs(normalizeAngle(desiredYaw - enemy.turretWorldYaw));
+      if (enemy.telegraphTimer > 0) {
+        enemy.telegraphTimer = Math.max(0, enemy.telegraphTimer - dt);
+        if (enemy.telegraphTimer === 0) {
+          enemy.reloadRemaining = enemy.reloadDuration;
+          const scatterAngle = rng() * Math.PI * 2;
+          const scatterR = (0.25 + 0.75 * rng()) * ARTILLERY_PARAMS.scatterRadius;
+          const tx = player.x + Math.cos(scatterAngle) * scatterR;
+          const tz = player.z + Math.sin(scatterAngle) * scatterR;
+          const ty = getHeight(tx, tz);
+          result.shouldFire = true;
+          result.fireKind = 'artillery';
+          result.targetX = tx;
+          result.targetY = ty;
+          result.targetZ = tz;
+          result.fireYaw = enemy.turretWorldYaw;
+          result.firePitch = enemy.barrelPitch;
+        }
+      } else if (enemy.reloadRemaining <= 0.0001 && turretErr < 0.28) {
+        enemy.telegraphTimer = ARTILLERY_PARAMS.telegraphDuration;
+        result.telegraphStarted = true;
+      }
+    } else {
+      enemy.telegraphTimer = 0;
+    }
+
+    return result;
+  }
+
+  // Standard combat tank AI
   const inRange = !player.destroyed && distToPlayer <= enemy.detectionRange;
   const clearLos =
     inRange &&
@@ -990,6 +1381,7 @@ export function stepEnemyAI(
         const spreadYaw = (rng() * 2 - 1) * ENEMY_PARAMS.maxYawSpread;
         const spreadPitch = (rng() * 2 - 1) * ENEMY_PARAMS.maxPitchSpread;
         result.shouldFire = true;
+        result.fireKind = 'direct';
         result.fireYaw = normalizeAngle(enemy.turretWorldYaw + spreadYaw);
         result.firePitch = clamp(
           enemy.barrelPitch + spreadPitch,
@@ -1102,6 +1494,68 @@ function intersectSegmentTankOBB(
   return { hit: true, x: hitX, y: hitY, z: hitZ, arc };
 }
 
+function applyArtillerySplashIfExposed(
+  s: ShellState,
+  impactX: number,
+  impactY: number,
+  impactZ: number,
+  obstacles: readonly ObstacleCollider[],
+  getHeight: (x: number, z: number) => number,
+  outImpacts: ShellImpact[],
+  player?: TankState,
+): void {
+  if (s.shellKind !== 'artillery' || !player || player.destroyed || s.splashRadius <= 0) {
+    return;
+  }
+  const dist = Math.hypot(player.x - impactX, player.z - impactZ);
+  if (dist > s.splashRadius || Math.abs(player.y - impactY) > 4.2) {
+    return;
+  }
+  if (
+    !hasBlastLineOfSight(
+      impactX,
+      impactY,
+      impactZ,
+      player.x,
+      player.y,
+      player.z,
+      obstacles,
+      getHeight,
+    )
+  ) {
+    return;
+  }
+  const falloff = 1 - dist / s.splashRadius;
+  const damage = Math.max(4, Math.round(s.splashMaxDamage * falloff));
+  const arc = classifyArmorHitArc(
+    player.yaw,
+    impactX - player.x,
+    impactZ - player.z,
+  );
+  const prevHp = player.hp;
+  player.hp = Math.max(0, player.hp - damage);
+  const justDestroyed = prevHp > 0 && player.hp === 0;
+  if (justDestroyed) {
+    player.destroyed = true;
+  }
+  player.hitFlashTimer = 0.22;
+  player.lastHitArc = arc;
+  player.lastHitDamage = damage;
+  player.hitCalloutTimer = 1.9;
+  outImpacts.push({
+    x: player.x,
+    y: player.y + 1.0,
+    z: player.z,
+    hitType: 'player',
+    shellKind: 'artillery',
+    isSplash: true,
+    targetId: 'player',
+    hitArc: arc,
+    damage,
+    justDestroyed,
+  });
+}
+
 /**
  * Steps all active shells with gravity drop and swept segment checks against
  * enemy tanks, the player tank, terrain heightfield, and obstacle colliders.
@@ -1132,6 +1586,8 @@ export function stepShells(
       continue;
     }
 
+    const baseDamage = s.damage > 0 ? s.damage : ARMOR_PARAMS.shellBaseDamage;
+
     for (let step = 0; step < subSteps; step++) {
       const prevX = s.x;
       const prevY = s.y;
@@ -1161,7 +1617,7 @@ export function stepShells(
           if (res.hit) {
             s.active = false;
             if (!enemy.destroyed) {
-              const damage = computeDirectionalDamage(res.arc, ARMOR_PARAMS.shellBaseDamage);
+              const damage = computeDirectionalDamage(res.arc, baseDamage);
               const prevHp = enemy.hp;
               enemy.hp = Math.max(0, enemy.hp - damage);
               const justDestroyed = prevHp > 0 && enemy.hp === 0;
@@ -1182,6 +1638,7 @@ export function stepShells(
                 y: res.y,
                 z: res.z,
                 hitType: 'enemy',
+                shellKind: s.shellKind,
                 targetId: enemy.id,
                 hitArc: res.arc,
                 damage,
@@ -1193,6 +1650,7 @@ export function stepShells(
                 y: res.y,
                 z: res.z,
                 hitType: 'obstacle',
+                shellKind: s.shellKind,
                 targetId: enemy.id,
                 damage: 0,
                 justDestroyed: false,
@@ -1218,7 +1676,7 @@ export function stepShells(
         );
         if (res.hit) {
           s.active = false;
-          const damage = computeDirectionalDamage(res.arc, ARMOR_PARAMS.shellBaseDamage);
+          const damage = computeDirectionalDamage(res.arc, baseDamage);
           const prevHp = player.hp;
           player.hp = Math.max(0, player.hp - damage);
           const justDestroyed = prevHp > 0 && player.hp === 0;
@@ -1234,6 +1692,7 @@ export function stepShells(
             y: res.y,
             z: res.z,
             hitType: 'player',
+            shellKind: s.shellKind,
             targetId: 'player',
             hitArc: res.arc,
             damage,
@@ -1254,7 +1713,23 @@ export function stepShells(
           const topY = baseY + (obs.height ?? 2.6);
           if (s.y <= topY && s.y >= baseY - 1.0) {
             s.active = false;
-            outImpacts.push({ x: s.x, y: s.y, z: s.z, hitType: 'obstacle' });
+            outImpacts.push({
+              x: s.x,
+              y: s.y,
+              z: s.z,
+              hitType: 'obstacle',
+              shellKind: s.shellKind,
+            });
+            applyArtillerySplashIfExposed(
+              s,
+              s.x,
+              s.y,
+              s.z,
+              obstacles,
+              getHeight,
+              outImpacts,
+              player,
+            );
             hitObstacle = true;
             break;
           }
@@ -1266,7 +1741,23 @@ export function stepShells(
       const groundY = getHeight(s.x, s.z);
       if (s.y <= groundY) {
         s.active = false;
-        outImpacts.push({ x: s.x, y: groundY, z: s.z, hitType: 'terrain' });
+        outImpacts.push({
+          x: s.x,
+          y: groundY,
+          z: s.z,
+          hitType: 'terrain',
+          shellKind: s.shellKind,
+        });
+        applyArtillerySplashIfExposed(
+          s,
+          s.x,
+          groundY,
+          s.z,
+          obstacles,
+          getHeight,
+          outImpacts,
+          player,
+        );
         break;
       }
     }
@@ -1277,6 +1768,7 @@ export function stepShells(
 
 export interface RadarBlip {
   id: string;
+  unitType: EnemyUnitType;
   nx: number; // Normalized [-1..1] right (+X) relative to reference heading
   ny: number; // Normalized [-1..1] down (+Y = behind, -Y = ahead)
   distance: number;
@@ -1331,6 +1823,7 @@ export function computeRadarBlips(
 
     out[i] = {
       id: e.id,
+      unitType: e.unitType,
       nx,
       ny,
       distance: dist,

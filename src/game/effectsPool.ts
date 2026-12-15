@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { ShellImpact, ShellState } from './physics';
 
 const MAX_SHELLS = 16;
-const IMPACT_POOL_SIZE = 72;
-const BLAST_POOL_SIZE = 44;
+const IMPACT_POOL_SIZE = 80;
+const BLAST_POOL_SIZE = 56;
+const ARTY_RING_POOL_SIZE = 4;
 
 interface ImpactParticle {
   active: boolean;
@@ -25,7 +26,8 @@ const _quat = new THREE.Quaternion();
 
 /**
  * Zero-GC pooled renderer for visible flying cannon tracer shells,
- * terrain/rock impact dust bursts, and armor hit / target destruction blasts.
+ * artillery ground danger zone rings, terrain/rock impact dust bursts,
+ * and armor hit / target destruction blasts.
  */
 export class BallisticEffectsPool {
   public readonly group = new THREE.Group();
@@ -46,11 +48,21 @@ export class BallisticEffectsPool {
   private readonly blastMat: THREE.Material;
   private blastCursor = 0;
 
+  private readonly artyOuterGeo: THREE.RingGeometry;
+  private readonly artyInnerGeo: THREE.RingGeometry;
+  private readonly artyRingMeshes: Array<{
+    group: THREE.Group;
+    outerMat: THREE.MeshBasicMaterial;
+    innerMesh: THREE.Mesh;
+    innerMat: THREE.MeshBasicMaterial;
+  }> = [];
+
   constructor() {
     this.shells = Array.from({ length: MAX_SHELLS }, () => ({
       active: false,
       owner: 'player',
       shooterId: 'player',
+      shellKind: 'direct',
       x: 0,
       y: -100,
       z: 0,
@@ -59,6 +71,12 @@ export class BallisticEffectsPool {
       vz: 0,
       age: 0,
       maxAge: 4,
+      damage: 40,
+      targetX: 0,
+      targetY: 0,
+      targetZ: 0,
+      splashRadius: 0,
+      splashMaxDamage: 0,
     }));
 
     // Elongated AP tracer shell oriented along local +Y (nose = +Y, tracer flare = -Y)
@@ -170,45 +188,90 @@ export class BallisticEffectsPool {
     }
     this.blastMesh.instanceMatrix.needsUpdate = true;
     this.group.add(this.blastMesh);
+
+    // Artillery ground danger zone rings (outer boundary + shrinking pulse ring)
+    this.artyOuterGeo = new THREE.RingGeometry(0.91, 1.0, 32);
+    this.artyOuterGeo.rotateX(-Math.PI / 2);
+    this.artyInnerGeo = new THREE.RingGeometry(0.18, 0.91, 32);
+    this.artyInnerGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < ARTY_RING_POOL_SIZE; i++) {
+      const ringGroup = new THREE.Group();
+      ringGroup.visible = false;
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: '#ff5226',
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const outerMesh = new THREE.Mesh(this.artyOuterGeo, outerMat);
+      ringGroup.add(outerMesh);
+
+      const innerMat = new THREE.MeshBasicMaterial({
+        color: '#ff9642',
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const innerMesh = new THREE.Mesh(this.artyInnerGeo, innerMat);
+      innerMesh.position.y = 0.02;
+      ringGroup.add(innerMesh);
+
+      this.group.add(ringGroup);
+      this.artyRingMeshes.push({
+        group: ringGroup,
+        outerMat,
+        innerMesh,
+        innerMat,
+      });
+    }
   }
 
   public spawnImpactBurst(impact: ShellImpact): void {
     const isArmorHit = impact.hitType === 'enemy' || impact.hitType === 'player';
-    const count = isArmorHit ? 10 : impact.hitType === 'obstacle' ? 12 : 14;
+    const isArtyBlast = impact.shellKind === 'artillery' && !isArmorHit;
+    const count = isArtyBlast ? 18 : isArmorHit ? 10 : impact.hitType === 'obstacle' ? 12 : 14;
     for (let i = 0; i < count; i++) {
       const p = this.impactParticles[this.impactCursor];
       this.impactCursor = (this.impactCursor + 1) % IMPACT_POOL_SIZE;
       const angle = (i / count) * Math.PI * 2 + (this.impactCursor % 5) * 0.25;
-      const horiz = 2.5 + ((i * 7) % 5) * 1.1;
+      const horiz = (isArtyBlast ? 3.8 : 2.5) + ((i * 7) % 5) * (isArtyBlast ? 1.4 : 1.1);
       p.active = true;
-      p.x = impact.x + Math.cos(angle) * 0.35;
+      p.x = impact.x + Math.cos(angle) * (isArtyBlast ? 0.75 : 0.35);
       p.y = impact.y + 0.25;
-      p.z = impact.z + Math.sin(angle) * 0.35;
+      p.z = impact.z + Math.sin(angle) * (isArtyBlast ? 0.75 : 0.35);
       p.vx = Math.cos(angle) * horiz;
-      p.vy = 4.2 + ((i * 3) % 4) * 1.4;
+      p.vy = (isArtyBlast ? 6.2 : 4.2) + ((i * 3) % 4) * 1.5;
       p.vz = Math.sin(angle) * horiz;
       p.age = 0;
-      p.life = 0.55 + (i % 4) * 0.14;
-      p.baseScale = 0.75 + (i % 3) * 0.42;
+      p.life = (isArtyBlast ? 0.75 : 0.55) + (i % 4) * 0.14;
+      p.baseScale = (isArtyBlast ? 1.1 : 0.75) + (i % 3) * 0.45;
     }
 
-    if (isArmorHit) {
-      const sparkCount = impact.hitArc === 'rear' ? 10 : impact.hitArc === 'side' ? 8 : 6;
+    if (isArmorHit || isArtyBlast) {
+      const sparkCount = isArtyBlast
+        ? 12
+        : impact.hitArc === 'rear'
+          ? 10
+          : impact.hitArc === 'side'
+            ? 8
+            : 6;
       for (let i = 0; i < sparkCount; i++) {
         const b = this.blastParticles[this.blastCursor];
         this.blastCursor = (this.blastCursor + 1) % BLAST_POOL_SIZE;
         const angle = (i / sparkCount) * Math.PI * 2 + 0.3;
-        const horiz = 3.8 + ((i * 5) % 4) * 1.4;
+        const horiz = (isArtyBlast ? 4.4 : 3.8) + ((i * 5) % 4) * 1.4;
         b.active = true;
         b.x = impact.x;
-        b.y = impact.y + 0.15;
+        b.y = impact.y + 0.2;
         b.z = impact.z;
         b.vx = Math.cos(angle) * horiz;
-        b.vy = 3.5 + (i % 3) * 1.8;
+        b.vy = (isArtyBlast ? 5.2 : 3.5) + (i % 3) * 1.8;
         b.vz = Math.sin(angle) * horiz;
         b.age = 0;
-        b.life = 0.26 + (i % 3) * 0.08;
-        b.baseScale = 0.55 + (i % 2) * 0.35;
+        b.life = (isArtyBlast ? 0.42 : 0.26) + (i % 3) * 0.08;
+        b.baseScale = (isArtyBlast ? 1.25 : 0.55) + (i % 2) * 0.38;
       }
     }
   }
@@ -251,8 +314,12 @@ export class BallisticEffectsPool {
     }
   }
 
-  public syncVisuals(dt: number): void {
-    // 1. Update active tracer shells
+  public syncVisuals(
+    dt: number,
+    getHeight?: (x: number, z: number) => number,
+  ): void {
+    // 1. Update active tracer shells + artillery target warning rings
+    let artyCursor = 0;
     for (let i = 0; i < MAX_SHELLS; i++) {
       const s = this.shells[i];
       if (!s.active) {
@@ -268,9 +335,27 @@ export class BallisticEffectsPool {
       _quat.setFromUnitVectors(_upAxis, _velDir);
       _dummy.position.set(s.x, s.y, s.z);
       _dummy.quaternion.copy(_quat);
-      _dummy.scale.set(1, 1, 1);
+      const shellScale = s.shellKind === 'artillery' ? 1.35 : 1.0;
+      _dummy.scale.setScalar(shellScale);
       _dummy.updateMatrix();
       this.shellMesh.setMatrixAt(i, _dummy.matrix);
+
+      if (s.shellKind === 'artillery' && artyCursor < ARTY_RING_POOL_SIZE) {
+        const ring = this.artyRingMeshes[artyCursor++];
+        const groundY = getHeight ? getHeight(s.targetX, s.targetZ) : s.targetY;
+        const r = Math.max(1.5, s.splashRadius);
+        const pulse = 0.5 + 0.5 * Math.sin(s.age * 11);
+        const progress = Math.min(1, s.age / Math.max(1.8, s.maxAge - 1.4));
+        ring.group.visible = true;
+        ring.group.position.set(s.targetX, groundY + 0.16, s.targetZ);
+        ring.group.scale.setScalar(r);
+        ring.outerMat.opacity = 0.55 + 0.35 * pulse;
+        ring.innerMesh.scale.setScalar(0.25 + 0.75 * progress);
+        ring.innerMat.opacity = 0.18 + 0.28 * progress;
+      }
+    }
+    for (let r = artyCursor; r < ARTY_RING_POOL_SIZE; r++) {
+      this.artyRingMeshes[r].group.visible = false;
     }
     this.shellMesh.instanceMatrix.needsUpdate = true;
 
@@ -351,6 +436,7 @@ export class BallisticEffectsPool {
     for (const s of this.shells) s.active = false;
     for (const p of this.impactParticles) p.active = false;
     for (const b of this.blastParticles) b.active = false;
+    for (const r of this.artyRingMeshes) r.group.visible = false;
     this.syncVisuals(0);
   }
 
@@ -361,5 +447,11 @@ export class BallisticEffectsPool {
     this.impactMat.dispose();
     this.blastGeo.dispose();
     this.blastMat.dispose();
+    this.artyOuterGeo.dispose();
+    this.artyInnerGeo.dispose();
+    for (const r of this.artyRingMeshes) {
+      r.outerMat.dispose();
+      r.innerMat.dispose();
+    }
   }
 }
