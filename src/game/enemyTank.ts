@@ -45,9 +45,9 @@ function createEnemyShadowTexture(): THREE.CanvasTexture {
  * Styled in desert tan-ochre + umber + crimson-orange recognition trim to contrast with the
  * player's olive tank and clearly telegraph Front / Side / Rear armor arcs.
  */
-export function buildEnemyTankRig(tiltSign = 1): EnemyTankRig {
+export function buildEnemyTankRig(tiltSign = 1, isHvt = false): EnemyTankRig {
   const root = new THREE.Group();
-  root.name = 'enemy-tank-root';
+  root.name = isHvt ? 'enemy-hvt-tank-root' : 'enemy-tank-root';
 
   const chassisGroup = new THREE.Group();
   chassisGroup.name = 'enemy-tank-chassis';
@@ -61,9 +61,9 @@ export function buildEnemyTankRig(tiltSign = 1): EnemyTankRig {
   const disposables: Array<{ dispose: () => void }> = [];
   const wheels: THREE.Mesh[] = [];
 
-  const hullBaseHex = new THREE.Color('#8d6e4e');
-  const trimBaseHex = new THREE.Color('#6b4c35');
-  const insigniaBaseHex = new THREE.Color('#c75428');
+  const hullBaseHex = new THREE.Color(isHvt ? '#4c463e' : '#8d6e4e');
+  const trimBaseHex = new THREE.Color(isHvt ? '#2e2b26' : '#6b4c35');
+  const insigniaBaseHex = new THREE.Color(isHvt ? '#e6b85c' : '#c75428');
   const gunmetalBaseHex = new THREE.Color('#343531');
   const charredColor = new THREE.Color('#252320');
   const hitFlashColor = new THREE.Color('#ff6e24');
@@ -274,6 +274,25 @@ export function buildEnemyTankRig(tiltSign = 1): EnemyTankRig {
   const optic = new THREE.Mesh(opticGeo, telegraphMat);
   optic.position.set(-0.38, 1.96, -0.78);
   turretGroup.add(optic);
+
+  if (isHvt) {
+    // Tall command antenna & gold-amber pennant beacon for immediate silhouette readability
+    const mastGeo = new THREE.CylinderGeometry(0.032, 0.045, 2.35, 8);
+    const mast = new THREE.Mesh(mastGeo, gunmetalMat);
+    mast.position.set(0.62, 3.0, 0.85);
+    turretGroup.add(mast);
+
+    const pennantGeo = new THREE.BoxGeometry(0.06, 0.42, 0.88);
+    const pennant = new THREE.Mesh(pennantGeo, insigniaMat);
+    pennant.position.set(0.62, 3.85, 1.28);
+    turretGroup.add(pennant);
+
+    const beaconCapGeo = new THREE.OctahedronGeometry(0.22, 0);
+    const beaconCap = new THREE.Mesh(beaconCapGeo, telegraphMat);
+    beaconCap.position.set(0.62, 4.25, 0.85);
+    turretGroup.add(beaconCap);
+    disposables.push(mastGeo, pennantGeo, beaconCapGeo);
+  }
 
   disposables.push(ringGeo, turretGeo, cupolaGeo, bustleGeo, turretChevronGeo, opticGeo);
 

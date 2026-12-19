@@ -185,6 +185,7 @@ export interface EnemyTankState extends TankState {
   id: string;
   label: string;
   unitType: EnemyUnitType;
+  isHvt?: boolean;
   radius: number;
   koProgress: number;
   recoilOffset: number;
@@ -384,16 +385,17 @@ export function normalizeAngle(angle: number): number {
 export function createInitialTankState(
   getHeight: (x: number, z: number) => number,
   tankClass: TankClassId = 'medium',
+  spawn: { x: number; z: number; yaw: number } = { x: 0, z: 0, yaw: 0 },
 ): TankState {
   const spec = getTankClassSpec(tankClass);
   return {
     tankClass: spec.id,
     shellDamage: spec.shellDamage,
-    x: 0,
-    y: getHeight(0, 0),
-    z: 0,
-    yaw: 0,
-    turretWorldYaw: 0,
+    x: spawn.x,
+    y: getHeight(spawn.x, spawn.z),
+    z: spawn.z,
+    yaw: spawn.yaw,
+    turretWorldYaw: spawn.yaw,
     barrelPitch: 0.03,
     forwardSpeed: 0,
     angularVelocity: 0,
@@ -413,18 +415,38 @@ export function createInitialTankState(
   };
 }
 
+export interface EnemySpawnConfig {
+  id: string;
+  label: string;
+  unitType: EnemyUnitType;
+  x: number;
+  z: number;
+  yaw: number;
+  waypoints: readonly EnemyWaypoint[];
+  initialReload: number;
+  maxHp?: number;
+  shellDamage?: number;
+  isHvt?: boolean;
+}
+
 export function createEnemyTanks(
   getHeight: (x: number, z: number) => number,
+  spawns: readonly EnemySpawnConfig[] = ENEMY_SPAWNS,
 ): EnemyTankState[] {
-  return ENEMY_SPAWNS.map((spawn, idx) => {
+  return spawns.map((spawn, idx) => {
     const isArtillery = spawn.unitType === 'artillery';
-    const maxHp = isArtillery ? ARTILLERY_PARAMS.maxHp : ARMOR_PARAMS.enemyMaxHp;
+    const maxHp =
+      spawn.maxHp ?? (isArtillery ? ARTILLERY_PARAMS.maxHp : ARMOR_PARAMS.enemyMaxHp);
+    const shellDamage =
+      spawn.shellDamage ??
+      (isArtillery ? ARTILLERY_PARAMS.directDamage : ARMOR_PARAMS.shellBaseDamage);
     return {
       id: spawn.id,
       label: spawn.label,
       unitType: spawn.unitType,
+      isHvt: Boolean(spawn.isHvt),
       tankClass: 'medium',
-      shellDamage: isArtillery ? ARTILLERY_PARAMS.directDamage : ARMOR_PARAMS.shellBaseDamage,
+      shellDamage,
       x: spawn.x,
       y: getHeight(spawn.x, spawn.z),
       z: spawn.z,
@@ -441,7 +463,7 @@ export function createEnemyTanks(
       halfWidth: 1.75,
       halfLength: 2.55,
       radius: 2.5,
-      height: isArtillery ? 2.55 : 2.4,
+      height: isArtillery ? 2.55 : spawn.isHvt ? 2.65 : 2.4,
       destroyed: false,
       hitFlashTimer: 0,
       koProgress: 0,
@@ -455,7 +477,9 @@ export function createEnemyTanks(
       waypointIndex: 1,
       detectionRange: isArtillery
         ? ARTILLERY_PARAMS.detectionRange
-        : ENEMY_PARAMS.detectionRange,
+        : spawn.isHvt
+          ? ENEMY_PARAMS.detectionRange + 6
+          : ENEMY_PARAMS.detectionRange,
       preferredRange: isArtillery
         ? ARTILLERY_PARAMS.preferredRange
         : ENEMY_PARAMS.preferredRange,
@@ -1913,6 +1937,7 @@ export function stepShells(
 export interface RadarBlip {
   id: string;
   unitType: EnemyUnitType;
+  isHvt: boolean;
   nx: number; // Normalized [-1..1] right (+X) relative to reference heading
   ny: number; // Normalized [-1..1] down (+Y = behind, -Y = ahead)
   distance: number;
@@ -1968,6 +1993,7 @@ export function computeRadarBlips(
     out[i] = {
       id: e.id,
       unitType: e.unitType,
+      isHvt: Boolean(e.isHvt),
       nx,
       ny,
       distance: dist,

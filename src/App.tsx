@@ -15,11 +15,22 @@ import {
 import {
   ARMOR_PARAMS,
   ARTILLERY_PARAMS,
-  ENEMY_SPAWNS,
   TANK_CLASSES,
   TankClassId,
   getTankClassSpec,
 } from './game/physics';
+import {
+  CAMPAIGN_MISSIONS,
+  CampaignProgress,
+  MissionId,
+  MissionSpec,
+  getMissionById,
+  getNextMissionId,
+  isMissionUnlocked,
+  loadCampaignProgress,
+  markMissionCompleted,
+  saveCampaignProgress,
+} from './game/missions';
 
 const CLASS_ORDER: readonly TankClassId[] = ['light', 'medium', 'heavy'];
 
@@ -28,6 +39,9 @@ function getInitialPhase(): GamePhase {
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
       return 'playing';
+    }
+    if (params.get('briefing') === '1') {
+      return 'briefing';
     }
   }
   return 'title';
@@ -44,14 +58,37 @@ function getInitialTankClass(): TankClassId {
   return 'medium';
 }
 
-function createInitialEnemiesHud(): EnemyHudInfo[] {
-  return ENEMY_SPAWNS.map((s) => {
+function getInitialMissionId(): MissionId {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const m = Number(params.get('mission'));
+    if (m === 1 || m === 2 || m === 3 || m === 4) {
+      return m;
+    }
+  }
+  return 1;
+}
+
+function shortObjectiveBadge(mission: MissionSpec): string {
+  if (mission.objectiveType === 'hold_position') {
+    return `Hold ${mission.holdZone?.durationSec ?? 30}s`;
+  }
+  if (mission.objectiveType === 'eliminate_hvt') {
+    return 'Destroy HVT';
+  }
+  return 'Eliminate All';
+}
+
+function createInitialEnemiesHud(mission: MissionSpec): EnemyHudInfo[] {
+  return mission.enemies.map((s) => {
     const maxHp =
-      s.unitType === 'artillery' ? ARTILLERY_PARAMS.maxHp : ARMOR_PARAMS.enemyMaxHp;
+      s.maxHp ??
+      (s.unitType === 'artillery' ? ARTILLERY_PARAMS.maxHp : ARMOR_PARAMS.enemyMaxHp);
     return {
       id: s.id,
       label: s.label,
       unitType: s.unitType,
+      isHvt: Boolean(s.isHvt),
       hp: maxHp,
       maxHp,
       destroyed: false,
@@ -62,6 +99,54 @@ function createInitialEnemiesHud(): EnemyHudInfo[] {
       hitCalloutVisible: false,
     };
   });
+}
+
+function createInitialHud(mission: MissionSpec, classSpec: ReturnType<typeof getTankClassSpec>): HudTelemetry {
+  const hvtSpawn = mission.hvtEnemyId
+    ? mission.enemies.find((e) => e.id === mission.hvtEnemyId)
+    : undefined;
+  return {
+    missionId: mission.id,
+    missionCode: mission.code,
+    missionName: mission.name,
+    objectiveType: mission.objectiveType,
+    objectiveLabel: mission.objectiveLabel,
+    objectiveLine: mission.objectiveLine,
+    objectiveCompleted: false,
+    holdElapsedSec: 0,
+    holdTargetSec: mission.holdZone?.durationSec ?? 0,
+    playerInZone: false,
+    hvtLabel: hvtSpawn?.label ?? '',
+    hvtHp: hvtSpawn?.maxHp ?? 0,
+    hvtMaxHp: hvtSpawn?.maxHp ?? 0,
+    hvtDestroyed: false,
+    tankClass: classSpec.id,
+    speedKmh: 0,
+    headingDeg: 0,
+    turretHeadingDeg: 0,
+    reverse: false,
+    cameraMode: 'chase',
+    reloadReady: true,
+    reloadRemaining: 0,
+    smokeActive: false,
+    smokeReady: true,
+    smokeActiveRemaining: 0,
+    smokeCooldownRemaining: 0,
+    playerConcealed: false,
+    playerHp: classSpec.maxHp,
+    playerMaxHp: classSpec.maxHp,
+    playerHitArc: null,
+    playerHitDamage: 0,
+    playerHitIsSplash: false,
+    playerHitVisible: false,
+    playerHitFlash: false,
+    enemiesRemaining: mission.enemies.length,
+    enemiesTotal: mission.enemies.length,
+    elapsedSec: 0,
+    damageTaken: 0,
+    gameOutcome: null,
+    enemies: createInitialEnemiesHud(mission),
+  };
 }
 
 function formatMissionTime(seconds: number): string {
@@ -80,41 +165,22 @@ export default function App() {
   const compassRingRef = useRef<SVGGElement | null>(null);
   const radarHullRef = useRef<SVGGElement | null>(null);
   const radarSmokeRef = useRef<SVGCircleElement | null>(null);
+  const radarHoldZoneRef = useRef<SVGCircleElement | null>(null);
   const radarBlipRefs = useRef<Record<string, SVGGElement | null>>({});
   const lastProjectionsRef = useRef<TargetScreenProjection[]>([]);
   const lastRadarRef = useRef<RadarFrameData | null>(null);
 
   const [phase, setPhase] = useState<GamePhase>(getInitialPhase);
   const [selectedClass, setSelectedClass] = useState<TankClassId>(getInitialTankClass);
+  const [selectedMissionId, setSelectedMissionId] = useState<MissionId>(getInitialMissionId);
+  const [campaignProgress, setCampaignProgress] = useState<CampaignProgress>(() =>
+    loadCampaignProgress(),
+  );
+  const initialMission = getMissionById(getInitialMissionId());
   const initialClassSpec = getTankClassSpec(getInitialTankClass());
-  const [hud, setHud] = useState<HudTelemetry>({
-    tankClass: initialClassSpec.id,
-    speedKmh: 0,
-    headingDeg: 0,
-    turretHeadingDeg: 0,
-    reverse: false,
-    cameraMode: 'chase',
-    reloadReady: true,
-    reloadRemaining: 0,
-    smokeActive: false,
-    smokeReady: true,
-    smokeActiveRemaining: 0,
-    smokeCooldownRemaining: 0,
-    playerConcealed: false,
-    playerHp: initialClassSpec.maxHp,
-    playerMaxHp: initialClassSpec.maxHp,
-    playerHitArc: null,
-    playerHitDamage: 0,
-    playerHitIsSplash: false,
-    playerHitVisible: false,
-    playerHitFlash: false,
-    enemiesRemaining: ENEMY_SPAWNS.length,
-    enemiesTotal: ENEMY_SPAWNS.length,
-    elapsedSec: 0,
-    damageTaken: 0,
-    gameOutcome: null,
-    enemies: createInitialEnemiesHud(),
-  });
+  const [hud, setHud] = useState<HudTelemetry>(() =>
+    createInitialHud(initialMission, initialClassSpec),
+  );
   const [contextLost, setContextLost] = useState(false);
 
   const applyEnemyProjections = useCallback((projections: TargetScreenProjection[]) => {
@@ -163,6 +229,22 @@ export default function App() {
         radarSmokeRef.current.setAttribute('opacity', '0');
       }
     }
+    if (radarHoldZoneRef.current) {
+      if (radar.holdZoneBlip.active) {
+        const zx = 68 + radar.holdZoneBlip.nx * 46;
+        const zy = 68 + radar.holdZoneBlip.ny * 46;
+        const zr = Math.max(6, radar.holdZoneBlip.radiusNorm * 46);
+        const zoneColor = radar.holdZoneBlip.playerInZone ? '#9ec26f' : '#e6b85c';
+        radarHoldZoneRef.current.setAttribute('cx', zx.toFixed(2));
+        radarHoldZoneRef.current.setAttribute('cy', zy.toFixed(2));
+        radarHoldZoneRef.current.setAttribute('r', zr.toFixed(2));
+        radarHoldZoneRef.current.setAttribute('stroke', zoneColor);
+        radarHoldZoneRef.current.setAttribute('fill', zoneColor);
+        radarHoldZoneRef.current.setAttribute('opacity', '1');
+      } else {
+        radarHoldZoneRef.current.setAttribute('opacity', '0');
+      }
+    }
     for (let i = 0; i < radar.blips.length; i++) {
       const b = radar.blips[i];
       const blipEl = radarBlipRefs.current[b.id];
@@ -193,7 +275,8 @@ export default function App() {
 
   useEffect(() => {
     document.body.dataset.outcome = hud.gameOutcome ?? '';
-  }, [hud.gameOutcome]);
+    document.body.dataset.mission = String(hud.missionId);
+  }, [hud.gameOutcome, hud.missionId]);
 
   useEffect(() => {
     if (phase === 'playing') {
@@ -212,7 +295,9 @@ export default function App() {
 
     const initialPhase = getInitialPhase();
     const initialClass = getInitialTankClass();
+    const initialMissionId = getInitialMissionId();
     document.body.dataset.state = initialPhase;
+    document.body.dataset.mission = String(initialMissionId);
 
     const engine = new TankArenaEngine(
       container,
@@ -223,6 +308,13 @@ export default function App() {
         },
         onHudUpdate: (telemetry) => {
           setHud(telemetry);
+        },
+        onMissionComplete: (completedId) => {
+          setCampaignProgress((prev) => {
+            const next = markMissionCompleted(prev, completedId);
+            saveCampaignProgress(next);
+            return next;
+          });
         },
         onReloadBarFrame: (progress, ready) => {
           if (reloadBarRef.current) {
@@ -248,6 +340,7 @@ export default function App() {
       },
       initialPhase,
       initialClass,
+      initialMissionId,
     );
 
     engineRef.current = engine;
@@ -263,12 +356,43 @@ export default function App() {
     engineRef.current?.setTankClass(cls);
   }, []);
 
-  const handleStart = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
+  const handleSelectMission = useCallback(
+    (missionId: MissionId) => {
+      if (!isMissionUnlocked(campaignProgress, missionId)) return;
+      setSelectedMissionId(missionId);
+      engineRef.current?.loadMission(missionId, 'title');
+    },
+    [campaignProgress],
+  );
+
+  const handleOpenBriefing = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
+    e?.currentTarget.blur();
+    document.body.dataset.state = 'briefing';
+    setPhase('briefing');
+    engineRef.current?.setPhase('briefing');
+  }, []);
+
+  const handleLaunchMission = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
     document.body.dataset.state = 'playing';
     setPhase('playing');
     engineRef.current?.setPhase('playing');
   }, []);
+
+  const handleNextMission = useCallback(
+    (e?: React.MouseEvent<HTMLButtonElement>) => {
+      e?.currentTarget.blur();
+      const nextId = getNextMissionId(hud.missionId);
+      if (!nextId) {
+        setSelectedMissionId(1);
+        engineRef.current?.loadMission(1, 'briefing');
+        return;
+      }
+      setSelectedMissionId(nextId);
+      engineRef.current?.loadMission(nextId, 'briefing');
+    },
+    [hud.missionId],
+  );
 
   const handlePause = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
@@ -286,7 +410,7 @@ export default function App() {
 
   const handleReset = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
-    engineRef.current?.resetTank();
+    engineRef.current?.resetTank('playing');
   }, []);
 
   const handleToggleSight = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
@@ -299,13 +423,28 @@ export default function App() {
     engineRef.current?.tryDeploySmoke();
   }, []);
 
-  const handleReturnTitle = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
-    e?.currentTarget.blur();
-    engineRef.current?.resetTank();
-    document.body.dataset.state = 'title';
-    setPhase('title');
-    engineRef.current?.setPhase('title');
-  }, []);
+  const handleReturnTitle = useCallback(
+    (e?: React.MouseEvent<HTMLButtonElement>) => {
+      e?.currentTarget.blur();
+      const targetId = isMissionUnlocked(campaignProgress, hud.missionId)
+        ? hud.missionId
+        : selectedMissionId;
+      setSelectedMissionId(targetId);
+      engineRef.current?.resetTank('title');
+      document.body.dataset.state = 'title';
+      setPhase('title');
+    },
+    [campaignProgress, hud.missionId, selectedMissionId],
+  );
+
+  const activeMission = getMissionById(hud.missionId);
+  const selectedMission = getMissionById(selectedMissionId);
+  const nextMissionId = getNextMissionId(hud.missionId);
+  const nextMission = nextMissionId ? getMissionById(nextMissionId) : null;
+  const completedCount = campaignProgress.completedIds.length;
+  const missionTankCount = activeMission.enemies.filter((e) => e.unitType === 'tank').length;
+  const missionArtyCount = activeMission.enemies.filter((e) => e.unitType === 'artillery').length;
+  const missionHvt = activeMission.enemies.find((e) => e.isHvt);
 
   const isGunner = hud.cameraMode === 'gunner';
   const armorPct = Math.max(
@@ -323,72 +462,145 @@ export default function App() {
       {/* Isolated WebGL canvas mount */}
       <div ref={mountRef} className="fixed inset-0" />
 
-      {/* Title Screen Overlay */}
+      {/* Title / Campaign Select Overlay */}
       {phase === 'title' && (
-        <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between px-6 py-7 sm:px-10 sm:py-9">
-          <div className="max-w-2xl pointer-events-auto">
-            <div className="flex items-center gap-3.5 mb-2.5">
-              <svg
-                viewBox="0 0 48 32"
-                className="w-12 h-8 shrink-0"
-                aria-hidden="true"
+        <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between px-6 py-6 sm:px-9 sm:py-7">
+          <div className="max-w-3xl pointer-events-auto">
+            <div className="flex items-center justify-between gap-4 flex-wrap mb-2">
+              <div className="flex items-center gap-3">
+                <svg
+                  viewBox="0 0 48 32"
+                  className="w-11 h-7 shrink-0"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M6 21 L12 13 L34 13 L41 21 Z"
+                    fill="#495336"
+                    stroke="#1f211a"
+                    strokeWidth="2"
+                  />
+                  <path
+                    d="M15 13 L18 7 L29 7 L31 13 Z"
+                    fill="#5a6643"
+                    stroke="#1f211a"
+                    strokeWidth="2"
+                  />
+                  <rect
+                    x="30"
+                    y="9"
+                    width="15"
+                    height="2.8"
+                    rx="1"
+                    fill="#2f322c"
+                    stroke="#1f211a"
+                    strokeWidth="1.2"
+                  />
+                  <rect
+                    x="4"
+                    y="21"
+                    width="39"
+                    height="6"
+                    rx="3"
+                    fill="#262822"
+                    stroke="#161714"
+                    strokeWidth="1.8"
+                  />
+                  <circle cx="10" cy="24" r="1.7" fill="#8f7e5d" />
+                  <circle cx="17" cy="24" r="1.7" fill="#8f7e5d" />
+                  <circle cx="24" cy="24" r="1.7" fill="#8f7e5d" />
+                  <circle cx="31" cy="24" r="1.7" fill="#8f7e5d" />
+                  <circle cx="38" cy="24" r="1.7" fill="#8f7e5d" />
+                </svg>
+                <h1
+                  className="font-display text-3xl sm:text-4xl font-bold tracking-wider uppercase text-[#23251d]"
+                  style={{ textShadow: '0 1px 0 rgba(255,248,232,0.55)' }}
+                >
+                  Desert Armor
+                </h1>
+              </div>
+
+              <span
+                className="font-display text-xs font-bold tracking-widest uppercase px-2.5 py-1 bg-[#23251e]/85 border border-[#96896b]/60 text-[#e6b85c]"
+                data-testid="campaign-progress-badge"
               >
-                <path
-                  d="M6 21 L12 13 L34 13 L41 21 Z"
-                  fill="#495336"
-                  stroke="#1f211a"
-                  strokeWidth="2"
-                />
-                <path
-                  d="M15 13 L18 7 L29 7 L31 13 Z"
-                  fill="#5a6643"
-                  stroke="#1f211a"
-                  strokeWidth="2"
-                />
-                <rect
-                  x="30"
-                  y="9"
-                  width="15"
-                  height="2.8"
-                  rx="1"
-                  fill="#2f322c"
-                  stroke="#1f211a"
-                  strokeWidth="1.2"
-                />
-                <rect
-                  x="4"
-                  y="21"
-                  width="39"
-                  height="6"
-                  rx="3"
-                  fill="#262822"
-                  stroke="#161714"
-                  strokeWidth="1.8"
-                />
-                <circle cx="10" cy="24" r="1.7" fill="#8f7e5d" />
-                <circle cx="17" cy="24" r="1.7" fill="#8f7e5d" />
-                <circle cx="24" cy="24" r="1.7" fill="#8f7e5d" />
-                <circle cx="31" cy="24" r="1.7" fill="#8f7e5d" />
-                <circle cx="38" cy="24" r="1.7" fill="#8f7e5d" />
-              </svg>
-              <h1
-                className="font-display text-3xl sm:text-5xl font-bold tracking-wider uppercase text-[#23251d]"
-                style={{ textShadow: '0 1px 0 rgba(255,248,232,0.55)' }}
-              >
-                Desert Armor
-              </h1>
+                Campaign {completedCount} / {CAMPAIGN_MISSIONS.length} Cleared
+              </span>
             </div>
 
-            <p className="text-sm sm:text-base font-medium text-[#3b392e] max-w-xl mb-4 leading-relaxed">
-              Open scrubland battlefield. Five hostile patrol tanks and a distant howitzer battery guard the sector—choose your chassis, flank weak side/rear armor, and use bunkers or ridges to shelter from overhead fire.
+            <p className="text-sm font-medium text-[#343227] max-w-2xl mb-3.5 leading-snug">
+              Four-operation armored campaign. Clear each sector to unlock the next — vary your vehicle class, exploit side/rear armor, and deploy smoke against enemy artillery.
             </p>
 
+            {/* Campaign Mission Selector */}
+            <div className="mb-3.5">
+              <div className="font-display text-[11px] font-bold tracking-widest uppercase text-[#3b392e] mb-1.5">
+                Select Operation
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {CAMPAIGN_MISSIONS.map((mission) => {
+                  const unlocked = isMissionUnlocked(campaignProgress, mission.id);
+                  const completed = campaignProgress.completedIds.includes(mission.id);
+                  const selected = selectedMissionId === mission.id;
+                  return (
+                    <button
+                      key={mission.id}
+                      type="button"
+                      disabled={!unlocked}
+                      data-testid={`mission-card-${mission.id}`}
+                      data-unlocked={unlocked ? 'true' : 'false'}
+                      data-completed={completed ? 'true' : 'false'}
+                      aria-pressed={selected}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        handleSelectMission(mission.id);
+                      }}
+                      className={`text-left px-3 py-2 border transition-colors ${
+                        !unlocked
+                          ? 'bg-[#23251e]/76 border-[#6e6653]/60 text-[#c5bba6] cursor-not-allowed'
+                          : selected
+                            ? 'bg-[#23251e]/92 border-[#e6b85c] text-[#f6f1e4] shadow-[0_2px_0_#1a1c16] cursor-pointer'
+                            : 'bg-[#23251e]/82 hover:bg-[#2c2f26]/92 border-[#96896b]/60 text-[#dfd7c2] cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 mb-0.5">
+                        <span className="font-display text-[11px] font-bold tracking-widest uppercase text-[#e6b85c]">
+                          {mission.code}
+                        </span>
+                        <span
+                          className={`font-display text-[9px] font-bold tracking-widest uppercase ${
+                            completed
+                              ? 'text-[#9ec26f]'
+                              : unlocked
+                                ? 'text-[#d8ccb2]'
+                                : 'text-[#b8ae99]'
+                          }`}
+                        >
+                          {completed ? 'Cleared' : unlocked ? 'Open' : 'Locked'}
+                        </span>
+                      </div>
+                      <div
+                        className={`font-display text-xs font-bold tracking-wide uppercase truncate mb-1 ${
+                          unlocked ? 'text-[#f6f1e4]' : 'text-[#cfc6b2]'
+                        }`}
+                      >
+                        {mission.name}
+                      </div>
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-display tracking-wider uppercase text-[#c7bca5] border-t border-[#96896b]/30 pt-1">
+                        <span>{shortObjectiveBadge(mission)}</span>
+                        <span>{mission.sectorName.split(' ')[0]}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Tank Class Selector */}
-            <div className="mb-5">
-              <div className="font-display text-[11px] font-bold tracking-widest uppercase text-[#3b392e] mb-2">
+            <div className="mb-4">
+              <div className="font-display text-[11px] font-bold tracking-widest uppercase text-[#3b392e] mb-1.5">
                 Select Vehicle Class
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {CLASS_ORDER.map((clsId) => {
                   const spec = TANK_CLASSES[clsId];
                   const active = selectedClass === clsId;
@@ -403,13 +615,13 @@ export default function App() {
                         e.currentTarget.blur();
                         handleSelectClass(clsId);
                       }}
-                      className={`text-left px-3.5 py-2.5 border transition-colors cursor-pointer ${
+                      className={`text-left px-3 py-2 border transition-colors cursor-pointer ${
                         active
                           ? 'bg-[#23251e]/92 border-[#e6b85c] text-[#f6f1e4] shadow-[0_2px_0_#1a1c16]'
                           : 'bg-[#23251e]/76 hover:bg-[#2c2f26]/88 border-[#96896b]/55 text-[#dfd7c2]'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 mb-1">
+                      <div className="flex items-center justify-between gap-2 mb-0.5">
                         <span className="font-display text-sm font-bold tracking-wider uppercase text-[#f6f1e4]">
                           {spec.name}
                         </span>
@@ -421,24 +633,24 @@ export default function App() {
                           {active ? 'Selected' : spec.role.split(' ')[0]}
                         </span>
                       </div>
-                      <p className="text-[11px] text-[#c7b896] leading-snug mb-2">
+                      <p className="text-[11px] text-[#c7b896] leading-snug mb-1.5">
                         {spec.tagline}
                       </p>
-                      <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] font-display tabular-nums border-t border-[#96896b]/30 pt-1.5">
-                        <div className="flex justify-between">
-                          <span className="text-[#a5997d]">ARM</span>
+                      <div className="grid grid-cols-4 gap-1 text-[10px] font-display tabular-nums border-t border-[#96896b]/30 pt-1">
+                        <div>
+                          <span className="text-[#a5997d] mr-1">ARM</span>
                           <span className="font-bold text-[#f3ecdc]">{spec.maxHp}</span>
                         </div>
-                        <div className="flex justify-between">
-                          <span className="text-[#a5997d]">SPD</span>
+                        <div>
+                          <span className="text-[#a5997d] mr-1">SPD</span>
                           <span className="font-bold text-[#f3ecdc]">{topSpeedKmh}</span>
                         </div>
-                        <div className="flex justify-between">
-                          <span className="text-[#a5997d]">DMG</span>
+                        <div>
+                          <span className="text-[#a5997d] mr-1">DMG</span>
                           <span className="font-bold text-[#f3ecdc]">{spec.shellDamage}</span>
                         </div>
-                        <div className="flex justify-between">
-                          <span className="text-[#a5997d]">RLD</span>
+                        <div>
+                          <span className="text-[#a5997d] mr-1">RLD</span>
                           <span className="font-bold text-[#f3ecdc]">{spec.reloadDuration.toFixed(1)}s</span>
                         </div>
                       </div>
@@ -448,20 +660,123 @@ export default function App() {
               </div>
             </div>
 
-            <button
-              type="button"
-              data-start="true"
-              onClick={handleStart}
-              className="px-7 py-3 bg-[#475234] hover:bg-[#55623f] active:bg-[#3b442b] text-[#f6f1e4] font-display font-semibold text-base tracking-wider uppercase border border-[#232819] shadow-[0_3px_0_#232819] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#23251d]"
-            >
-              Deploy {TANK_CLASSES[selectedClass].name} Tank
-            </button>
+            <div className="flex items-center gap-3 flex-wrap">
+              <button
+                type="button"
+                data-start="true"
+                data-testid="open-briefing-btn"
+                onClick={handleOpenBriefing}
+                className="px-6 py-2.5 bg-[#475234] hover:bg-[#55623f] active:bg-[#3b442b] text-[#f6f1e4] font-display font-semibold text-sm sm:text-base tracking-wider uppercase border border-[#232819] shadow-[0_3px_0_#232819] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#23251d]"
+              >
+                Start Briefing · {selectedMission.code}
+              </button>
+              <span className="text-xs font-medium text-[#2c2a21] bg-[#ebe2cd]/75 px-3 py-1.5 border border-[#8e8269]/40">
+                {selectedMission.name} — {selectedMission.objectiveLabel}
+              </span>
+            </div>
           </div>
 
           <div className="flex justify-center">
             <p className="text-xs sm:text-sm font-medium tracking-wide text-[#2d2c24] bg-[#ebe2cd]/75 px-3.5 py-1.5 border border-[#8e8269]/40">
               WASD Drive · Mouse Aim · LMB Fire · RMB / V Sight · E / Space Smoke · P Pause
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Mission Briefing Overlay */}
+      {phase === 'briefing' && (
+        <div
+          className="fixed inset-0 z-20 flex items-center justify-center bg-[#181914]/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="briefing-title"
+          data-testid="briefing-screen"
+          data-mission-id={activeMission.id}
+        >
+          <div className="w-full max-w-lg bg-[#23251e]/95 border border-[#96896b]/75 p-6 text-[#f3ecdc] shadow-2xl">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="font-display text-xs font-bold tracking-widest uppercase text-[#e6b85c]">
+                {activeMission.code} · {activeMission.sectorName}
+              </span>
+              <span className="font-display text-[10px] font-bold tracking-widest uppercase px-2 py-0.5 bg-[#33372a] border border-[#96896b]/45 text-[#9ec26f]">
+                {activeMission.objectiveLabel}
+              </span>
+            </div>
+
+            <h2
+              id="briefing-title"
+              className="font-display text-3xl font-bold tracking-wider uppercase text-[#f6f1e4] mb-2"
+            >
+              {activeMission.name}
+            </h2>
+
+            <div
+              className="bg-[#181a14] border-l-2 border-[#e6b85c] px-3.5 py-2.5 mb-3"
+              data-testid="briefing-objective-line"
+            >
+              <div className="font-display text-[10px] font-bold tracking-widest uppercase text-[#c7b896] mb-0.5">
+                Primary Objective
+              </div>
+              <p className="text-sm font-semibold text-[#f6f1e4]">
+                {activeMission.objectiveLine}
+              </p>
+            </div>
+
+            <p className="text-sm text-[#cfc3a9] leading-relaxed mb-4">
+              {activeMission.briefingDetail}
+            </p>
+
+            <div className="grid grid-cols-3 gap-2 mb-5">
+              <div className="bg-[#181a14] border border-[#96896b]/35 px-3 py-2">
+                <div className="font-display text-[10px] tracking-widest uppercase text-[#a5997d]">
+                  Hostiles
+                </div>
+                <div className="font-display text-sm font-bold tabular-nums text-[#f3ecdc]">
+                  {missionTankCount} Tanks{missionArtyCount > 0 ? ` · ${missionArtyCount} Arty` : ''}
+                </div>
+              </div>
+              <div className="bg-[#181a14] border border-[#96896b]/35 px-3 py-2">
+                <div className="font-display text-[10px] tracking-widest uppercase text-[#a5997d]">
+                  Priority
+                </div>
+                <div className="font-display text-sm font-bold text-[#e6b85c] truncate">
+                  {missionHvt
+                    ? missionHvt.label
+                    : activeMission.holdZone
+                      ? `${activeMission.holdZone.durationSec}s Hold`
+                      : 'Sweep All'}
+                </div>
+              </div>
+              <div className="bg-[#181a14] border border-[#96896b]/35 px-3 py-2">
+                <div className="font-display text-[10px] tracking-widest uppercase text-[#a5997d]">
+                  Chassis
+                </div>
+                <div className="font-display text-sm font-bold text-[#9ec26f] uppercase">
+                  {TANK_CLASSES[selectedClass].name}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                data-start="true"
+                data-testid="launch-mission-btn"
+                onClick={handleLaunchMission}
+                className="flex-1 py-2.5 px-5 bg-[#53603c] hover:bg-[#627147] active:bg-[#445030] text-[#f6f1e4] font-display font-semibold text-sm tracking-wider uppercase border border-[#2c331f] cursor-pointer transition-colors"
+              >
+                Launch Mission
+              </button>
+              <button
+                type="button"
+                data-testid="briefing-back-btn"
+                onClick={handleReturnTitle}
+                className="py-2.5 px-4 bg-transparent hover:bg-[#34372c] text-[#c7b896] font-display font-semibold text-sm tracking-wider uppercase border border-[#96896b]/40 cursor-pointer transition-colors"
+              >
+                Back to Campaign
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -506,9 +821,11 @@ export default function App() {
                     : 'border-[#c7b896]/75 text-[#ebe2cd]';
               const barColor = enemy.destroyed
                 ? '#5e5a4e'
-                : hpPct <= 35
-                  ? '#d95836'
-                  : '#c86a2f';
+                : enemy.isHvt
+                  ? '#e6b85c'
+                  : hpPct <= 35
+                    ? '#d95836'
+                    : '#c86a2f';
 
               return (
                 <div
@@ -518,6 +835,7 @@ export default function App() {
                   }}
                   data-testid={`enemy-hud-${enemy.id}`}
                   data-unit-type={enemy.unitType}
+                  data-hvt={enemy.isHvt ? 'true' : 'false'}
                   data-hp={enemy.hp}
                   data-destroyed={enemy.destroyed ? 'true' : 'false'}
                   data-ai-mode={enemy.aiMode}
@@ -535,17 +853,26 @@ export default function App() {
                   )}
 
                   <div
-                    className={`w-44 px-2.5 py-1.5 bg-[#23251e]/85 border text-[#f3ecdc] ${
-                      enemy.telegraphing
-                        ? 'border-[#ff5e36]'
-                        : enemy.aiMode === 'engage' && !enemy.destroyed
-                          ? 'border-[#d97736]/80'
-                          : 'border-[#96896b]/60'
+                    className={`w-48 px-2.5 py-1.5 bg-[#23251e]/88 border text-[#f3ecdc] ${
+                      enemy.isHvt && !enemy.destroyed
+                        ? 'border-[#e6b85c]'
+                        : enemy.telegraphing
+                          ? 'border-[#ff5e36]'
+                          : enemy.aiMode === 'engage' && !enemy.destroyed
+                            ? 'border-[#d97736]/80'
+                            : 'border-[#96896b]/60'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="font-display text-[10px] font-semibold tracking-widest uppercase text-[#d8ccb2] truncate">
-                        {enemy.label}
+                      <span className="font-display text-[10px] font-semibold tracking-widest uppercase text-[#d8ccb2] truncate flex items-center gap-1">
+                        {enemy.isHvt && (
+                          <span className="text-[9px] font-bold px-1 bg-[#e6b85c] text-[#1a1c16] leading-tight">
+                            HVT
+                          </span>
+                        )}
+                        <span className="truncate">
+                          {enemy.label.replace(/\s*\[HVT\]$/i, '')}
+                        </span>
                       </span>
                       <span
                         className={`font-display text-[10px] font-bold tracking-wider uppercase tabular-nums ${
@@ -553,7 +880,9 @@ export default function App() {
                             ? 'text-[#ffb499]'
                             : enemy.destroyed
                               ? 'text-[#a59b84]'
-                              : 'text-[#f3ecdc]'
+                              : enemy.isHvt
+                                ? 'text-[#f4cf7a]'
+                                : 'text-[#f3ecdc]'
                         }`}
                       >
                         {enemy.destroyed
@@ -668,19 +997,83 @@ export default function App() {
             <div className="flex items-start justify-between gap-4">
               <div className="flex flex-col items-start gap-2">
                 <div
-                  className="flex items-center gap-3 px-3.5 py-2 bg-[#23251e]/85 border border-[#96896b]/55 text-[#f3ecdc]"
-                  data-testid="hostiles-panel"
-                  aria-label="Enemy Tanks Remaining"
+                  className="bg-[#23251e]/88 border border-[#96896b]/60 px-3.5 py-2 text-[#f3ecdc] min-w-[230px]"
+                  data-testid="objective-panel"
+                  aria-label="Mission Objective Status"
                 >
-                  <span className="font-display text-[11px] font-semibold tracking-widest uppercase text-[#c7b896]">
-                    Hostiles
-                  </span>
-                  <span
-                    className="font-display text-sm font-bold tracking-wider uppercase tabular-nums text-[#e6b85c]"
-                    data-testid="hostiles-remaining"
-                  >
-                    {hud.enemiesRemaining} / {hud.enemiesTotal} ACTIVE
-                  </span>
+                  <div className="flex items-center justify-between gap-3 mb-1">
+                    <span className="font-display text-[10px] font-bold tracking-widest uppercase text-[#e6b85c]">
+                      {hud.missionCode} · {hud.missionName}
+                    </span>
+                    <span
+                      className="font-display text-[10px] font-semibold tracking-wider uppercase tabular-nums text-[#c7b896]"
+                      data-testid="hostiles-remaining"
+                    >
+                      {hud.enemiesRemaining} / {hud.enemiesTotal} ACTIVE
+                    </span>
+                  </div>
+
+                  {hud.objectiveType === 'hold_position' && (
+                    <div data-testid="hold-zone-status" data-in-zone={hud.playerInZone ? 'true' : 'false'}>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span
+                          className={`font-display text-xs font-bold tracking-wider uppercase ${
+                            hud.playerInZone ? 'text-[#9ec26f]' : 'text-[#e6b85c]'
+                          }`}
+                        >
+                          {hud.playerInZone ? 'Holding Relay Zone' : 'Enter Relay Zone'}
+                        </span>
+                        <span className="font-display text-xs font-bold tabular-nums text-[#f3ecdc]">
+                          {hud.holdElapsedSec.toFixed(1)}s / {hud.holdTargetSec}s
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-[#11130e] overflow-hidden">
+                        <div
+                          data-testid="hold-zone-progress"
+                          className="h-full transition-[width] duration-100"
+                          style={{
+                            width: `${Math.min(100, (hud.holdElapsedSec / Math.max(1, hud.holdTargetSec)) * 100)}%`,
+                            backgroundColor: hud.playerInZone ? '#7da052' : '#e6b85c',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {hud.objectiveType === 'eliminate_hvt' && (
+                    <div data-testid="hvt-status" data-hvt-destroyed={hud.hvtDestroyed ? 'true' : 'false'}>
+                      <div className="flex items-center justify-between gap-3 mb-1">
+                        <span className="font-display text-xs font-bold tracking-wider uppercase text-[#f4cf7a]">
+                          HVT · {hud.hvtLabel.replace(/\s*\[HVT\]$/i, '')}
+                        </span>
+                        <span className="font-display text-xs font-bold tabular-nums text-[#f3ecdc]">
+                          {hud.hvtDestroyed ? 'NEUTRALIZED' : `${hud.hvtHp} / ${hud.hvtMaxHp}`}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-[#11130e] overflow-hidden">
+                        <div
+                          className="h-full bg-[#e6b85c] transition-[width] duration-100"
+                          style={{
+                            width: `${hud.hvtDestroyed ? 0 : Math.min(100, (hud.hvtHp / Math.max(1, hud.hvtMaxHp)) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {hud.objectiveType === 'destroy_all' && (
+                    <div
+                      className="flex items-center justify-between gap-3"
+                      data-testid="hostiles-panel"
+                    >
+                      <span className="font-display text-xs font-bold tracking-wider uppercase text-[#f3ecdc]">
+                        Eliminate All Hostiles
+                      </span>
+                      <span className="font-display text-xs font-bold tabular-nums text-[#e6b85c]">
+                        {hud.enemiesRemaining} Left
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {hud.playerConcealed && (
@@ -886,6 +1279,22 @@ export default function App() {
                       </text>
                     </g>
 
+                    {/* Hold Position Objective Zone Footprint on Radar */}
+                    <circle
+                      ref={radarHoldZoneRef}
+                      data-testid="radar-hold-zone"
+                      cx="68"
+                      cy="68"
+                      r="12"
+                      clipPath="url(#radar-disc-clip)"
+                      fill="#e6b85c"
+                      fillOpacity="0.18"
+                      stroke="#e6b85c"
+                      strokeWidth="1.3"
+                      strokeDasharray="3 2"
+                      opacity="0"
+                    />
+
                     {/* Active Smoke Screen Cloud Footprint on Radar */}
                     <circle
                       ref={radarSmokeRef}
@@ -915,11 +1324,13 @@ export default function App() {
                     {/* Relative Enemy Tank Blips */}
                     {hud.enemies.map((enemy) => {
                       const isAlert = enemy.telegraphing || enemy.aiMode === 'engage';
-                      const fill = enemy.telegraphing
-                        ? '#ff5e36'
-                        : enemy.aiMode === 'engage'
-                          ? '#e87d3a'
-                          : '#e6b85c';
+                      const fill = enemy.isHvt
+                        ? '#f4cf7a'
+                        : enemy.telegraphing
+                          ? '#ff5e36'
+                          : enemy.aiMode === 'engage'
+                            ? '#e87d3a'
+                            : '#e6b85c';
                       return (
                         <g
                           key={enemy.id}
@@ -928,10 +1339,21 @@ export default function App() {
                           }}
                           data-testid={`radar-blip-${enemy.id}`}
                           data-unit-type={enemy.unitType}
+                          data-blip-hvt={enemy.isHvt ? 'true' : 'false'}
                           data-blip-mode={enemy.telegraphing ? 'lock' : enemy.aiMode}
                           opacity={enemy.destroyed ? 0 : 1}
                         >
-                          {isAlert && !enemy.destroyed && (
+                          {enemy.isHvt && !enemy.destroyed && (
+                            <circle
+                              r="7.4"
+                              fill="none"
+                              stroke="#e6b85c"
+                              strokeOpacity="0.9"
+                              strokeWidth="1.2"
+                              strokeDasharray="2 1.5"
+                            />
+                          )}
+                          {isAlert && !enemy.destroyed && !enemy.isHvt && (
                             <circle
                               r="6.2"
                               fill="none"
@@ -940,7 +1362,14 @@ export default function App() {
                               strokeWidth="1.1"
                             />
                           )}
-                          {enemy.unitType === 'artillery' ? (
+                          {enemy.isHvt ? (
+                            <polygon
+                              points="0,-5.4 4.8,0 0,5.4 -4.8,0"
+                              fill={fill}
+                              stroke="#141611"
+                              strokeWidth="1.2"
+                            />
+                          ) : enemy.unitType === 'artillery' ? (
                             <rect
                               x="-3.2"
                               y="-3.2"
@@ -1209,9 +1638,12 @@ export default function App() {
           aria-labelledby="pause-title"
         >
           <div className="w-full max-w-sm bg-[#262820] border border-[#96896b]/60 p-6 text-[#f3ecdc] shadow-xl">
+            <span className="font-display text-[11px] font-bold tracking-widest uppercase text-[#e6b85c]">
+              {hud.missionCode} · {hud.missionName}
+            </span>
             <h2
               id="pause-title"
-              className="font-display text-2xl font-bold tracking-wider uppercase mb-2"
+              className="font-display text-2xl font-bold tracking-wider uppercase mt-0.5 mb-2"
             >
               Simulation Paused
             </h2>
@@ -1229,27 +1661,24 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={(e) => {
-                  handleReset(e);
-                  handleResume();
-                }}
+                onClick={handleReset}
                 className="w-full py-2.5 px-4 bg-[#34372c] hover:bg-[#414537] text-[#f3ecdc] font-display font-semibold text-sm tracking-wider uppercase border border-[#96896b]/40 cursor-pointer transition-colors"
               >
-                Restart Sector
+                Restart Mission
               </button>
               <button
                 type="button"
                 onClick={handleReturnTitle}
                 className="w-full py-2.5 px-4 bg-transparent hover:bg-[#34372c] text-[#c7b896] font-display font-semibold text-sm tracking-wider uppercase border border-[#96896b]/30 cursor-pointer transition-colors"
               >
-                Return to Title
+                Campaign Menu
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Win ("Battlefield Secured") / Lose ("Destroyed") Modal */}
+      {/* Mission Results Modal (Victory / Defeat) */}
       {phase === 'gameover' && (
         <div
           className="fixed inset-0 z-20 flex items-center justify-center bg-[#181914]/65 p-4"
@@ -1258,6 +1687,7 @@ export default function App() {
           aria-labelledby="gameover-title"
           data-testid="gameover-modal"
           data-outcome={hud.gameOutcome ?? ''}
+          data-mission-id={hud.missionId}
         >
           <div className="w-full max-w-md bg-[#262820] border border-[#96896b]/70 p-6 text-[#f3ecdc] shadow-xl">
             <span
@@ -1265,18 +1695,26 @@ export default function App() {
                 hud.gameOutcome === 'victory' ? 'text-[#9ec26f]' : 'text-[#e8673a]'
               }`}
             >
-              {hud.gameOutcome === 'victory' ? 'Mission Complete' : 'Armor Breached'}
+              {hud.gameOutcome === 'victory'
+                ? `${hud.missionCode} · ${hud.missionName}`
+                : `${hud.missionCode} · Armor Breached`}
             </span>
             <h2
               id="gameover-title"
               className="font-display text-3xl font-bold tracking-wider uppercase mt-1 mb-2"
             >
-              {hud.gameOutcome === 'victory' ? 'Battlefield Secured' : 'Destroyed'}
+              {hud.gameOutcome === 'victory'
+                ? nextMission
+                  ? 'Mission Complete'
+                  : 'Campaign Complete'
+                : 'Mission Failed'}
             </h2>
             <p className="text-sm text-[#c7b896] mb-5">
               {hud.gameOutcome === 'victory'
-                ? 'All hostile armor neutralized across the sector.'
-                : 'Your tank hull was breached by enemy fire.'}
+                ? nextMission
+                  ? `Objective achieved. ${nextMission.code} (${nextMission.name}) is now unlocked.`
+                  : 'All four operations secured across the theater. Campaign complete.'
+                : 'Your tank hull was breached. Retry this mission — your campaign unlocks are preserved.'}
             </p>
 
             <div className="grid grid-cols-3 gap-2 mb-6">
@@ -1307,21 +1745,55 @@ export default function App() {
             </div>
 
             <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                data-start="true"
-                data-testid="restart-btn"
-                onClick={handleReset}
-                className="w-full py-2.5 px-4 bg-[#53603c] hover:bg-[#627147] text-[#f6f1e4] font-display font-semibold text-sm tracking-wider uppercase border border-[#2c331f] cursor-pointer transition-colors"
-              >
-                {hud.gameOutcome === 'victory' ? 'Play Again' : 'Restart'}
-              </button>
+              {hud.gameOutcome === 'victory' ? (
+                <>
+                  {nextMission ? (
+                    <button
+                      type="button"
+                      data-start="true"
+                      data-testid="next-mission-btn"
+                      onClick={handleNextMission}
+                      className="w-full py-2.5 px-4 bg-[#53603c] hover:bg-[#627147] text-[#f6f1e4] font-display font-semibold text-sm tracking-wider uppercase border border-[#2c331f] cursor-pointer transition-colors"
+                    >
+                      Next Mission · {nextMission.code}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-start="true"
+                      data-testid="next-mission-btn"
+                      onClick={handleNextMission}
+                      className="w-full py-2.5 px-4 bg-[#53603c] hover:bg-[#627147] text-[#f6f1e4] font-display font-semibold text-sm tracking-wider uppercase border border-[#2c331f] cursor-pointer transition-colors"
+                    >
+                      Replay Campaign
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="restart-btn"
+                    onClick={handleReset}
+                    className="w-full py-2.5 px-4 bg-[#34372c] hover:bg-[#414537] text-[#f3ecdc] font-display font-semibold text-sm tracking-wider uppercase border border-[#96896b]/40 cursor-pointer transition-colors"
+                  >
+                    Replay Mission
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  data-start="true"
+                  data-testid="retry-mission-btn"
+                  onClick={handleReset}
+                  className="w-full py-2.5 px-4 bg-[#53603c] hover:bg-[#627147] text-[#f6f1e4] font-display font-semibold text-sm tracking-wider uppercase border border-[#2c331f] cursor-pointer transition-colors"
+                >
+                  Retry Mission
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleReturnTitle}
                 className="w-full py-2.5 px-4 bg-transparent hover:bg-[#34372c] text-[#c7b896] font-display font-semibold text-sm tracking-wider uppercase border border-[#96896b]/30 cursor-pointer transition-colors"
               >
-                Return to Title
+                Campaign Menu
               </button>
             </div>
           </div>

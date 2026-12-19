@@ -7,7 +7,16 @@ import { TreadDustPool } from './dustPool';
 import { BallisticEffectsPool } from './effectsPool';
 import { SmokeScreenPool } from './smokePool';
 import { tankSound } from './sound';
-import { groundHeightAt } from './terrain';
+import { groundHeightAt, setActiveTerrainConfig } from './terrain';
+import {
+  MissionId,
+  MissionObjectiveState,
+  MissionObjectiveType,
+  MissionSpec,
+  createInitialObjectiveState,
+  getMissionById,
+  stepMissionObjective,
+} from './missions';
 import {
   ArmorArc,
   BALLISTICS_PARAMS,
@@ -52,13 +61,14 @@ import {
   triggerReload,
 } from './physics';
 
-export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+export type GamePhase = 'title' | 'briefing' | 'playing' | 'paused' | 'gameover';
 export type GameOutcome = 'victory' | 'defeat' | null;
 
 export interface EnemyHudInfo {
   id: string;
   label: string;
   unitType: EnemyUnitType;
+  isHvt: boolean;
   hp: number;
   maxHp: number;
   destroyed: boolean;
@@ -79,6 +89,20 @@ export interface TargetScreenProjection {
 }
 
 export interface HudTelemetry {
+  missionId: MissionId;
+  missionCode: string;
+  missionName: string;
+  objectiveType: MissionObjectiveType;
+  objectiveLabel: string;
+  objectiveLine: string;
+  objectiveCompleted: boolean;
+  holdElapsedSec: number;
+  holdTargetSec: number;
+  playerInZone: boolean;
+  hvtLabel: string;
+  hvtHp: number;
+  hvtMaxHp: number;
+  hvtDestroyed: boolean;
   tankClass: TankClassId;
   speedKmh: number;
   headingDeg: number;
@@ -115,16 +139,26 @@ export interface RadarSmokeBlip {
   fade: number;
 }
 
+export interface RadarHoldZoneBlip {
+  active: boolean;
+  nx: number;
+  ny: number;
+  radiusNorm: number;
+  playerInZone: boolean;
+}
+
 export interface RadarFrameData {
   turretHeadingDeg: number;
   hullRelativeDeg: number;
   blips: readonly RadarBlip[];
   smokeBlip: RadarSmokeBlip;
+  holdZoneBlip: RadarHoldZoneBlip;
 }
 
 export interface EngineCallbacks {
   onPhaseChange: (phase: GamePhase) => void;
   onHudUpdate: (telemetry: HudTelemetry) => void;
+  onMissionComplete?: (missionId: MissionId) => void;
   onReloadBarFrame?: (progress: number, ready: boolean) => void;
   onSmokeBarFrame?: (progress: number, active: boolean, ready: boolean) => void;
   onTargetsScreenFrame?: (projections: TargetScreenProjection[]) => void;
@@ -251,18 +285,20 @@ export class TankArenaEngine {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly muzzleLight: THREE.PointLight;
   private readonly envMap: THREE.Texture | null;
-  private readonly env: ReturnType<typeof buildBattlefieldEnvironment>;
+  private env: ReturnType<typeof buildBattlefieldEnvironment>;
   private readonly tankRig: ReturnType<typeof buildPlayerTankRig>;
-  private readonly enemyRigs: EnemyTankRig[];
-  private readonly drivingObstacles: ObstacleCollider[];
-  private readonly enemyObstaclesScratch: ObstacleCollider[];
-  private readonly staticObstacleCount: number;
+  private enemyRigs: EnemyTankRig[];
+  private drivingObstacles: ObstacleCollider[];
+  private enemyObstaclesScratch: ObstacleCollider[];
+  private staticObstacleCount: number;
   private readonly dustPool: TreadDustPool;
   private readonly effectsPool: BallisticEffectsPool;
   private readonly smokePool: SmokeScreenPool;
-  private readonly skyDome: THREE.Mesh;
+  private skyDome: THREE.Mesh;
 
   private phase: GamePhase = 'title';
+  private currentMission: MissionSpec;
+  private objectiveState: MissionObjectiveState;
   private selectedTankClass: TankClassId = 'medium';
   private cameraMode: CameraMode = 'chase';
   private tankState: TankState;
@@ -293,6 +329,7 @@ export class TankArenaEngine {
   private gameOutcome: GameOutcome = null;
   private pendingOutcome: GameOutcome = null;
   private outcomeDelayTimer = 0;
+  private missionCompleteNotified = false;
 
   private frameId = 0;
   private isTimerId = false;
@@ -313,6 +350,7 @@ export class TankArenaEngine {
   private lastHudPlayerConcealed: boolean | null = null;
   private lastHudPlayerHp = -1;
   private lastHudTankClass: TankClassId | '' = '';
+  private lastHudObjectiveSig = '';
   private lastPlayerHitSig = '';
   private lastOutcomeSig = '';
   private lastEnemySig = '';
@@ -333,11 +371,20 @@ export class TankArenaEngine {
     callbacks: EngineCallbacks,
     initialPhase: GamePhase = 'title',
     initialTankClass: TankClassId = 'medium',
+    initialMissionId: MissionId = 1,
   ) {
     this.container = container;
     this.callbacks = callbacks;
     this.phase = initialPhase;
     this.selectedTankClass = initialTankClass;
+    this.currentMission = getMissionById(initialMissionId);
+    this.objectiveState = createInitialObjectiveState(this.currentMission);
+    setActiveTerrainConfig(
+      this.currentMission.craters,
+      this.currentMission.ridgelines,
+      this.currentMission.playerSpawn.x,
+      this.currentMission.playerSpawn.z,
+    );
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -364,10 +411,10 @@ export class TankArenaEngine {
     this.renderer.domElement.setAttribute('data-testid', 'tank-arena-canvas');
     container.appendChild(this.renderer.domElement);
 
-    const horizonHex = 0xd7c7a9;
+    const pal = this.currentMission.palette;
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(horizonHex);
-    this.scene.fog = new THREE.FogExp2(horizonHex, 0.0054);
+    this.scene.background = new THREE.Color(pal.horizonHex);
+    this.scene.fog = new THREE.FogExp2(pal.horizonHex, pal.fogDensity);
 
     if (!gl.isContextLost()) {
       const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -379,7 +426,7 @@ export class TankArenaEngine {
       this.contextLost = true;
     }
 
-    this.skyDome = this.createSkyDome();
+    this.skyDome = this.createSkyDome(pal.horizonHex, pal.skyMid, pal.skyZenith);
     this.scene.add(this.skyDome);
 
     this.camera = new THREE.PerspectiveCamera(56, width / height, 0.2, 420);
@@ -388,7 +435,7 @@ export class TankArenaEngine {
     hemi.position.set(0, 60, 0);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff0d4, 2.25);
+    this.sunLight = new THREE.DirectionalLight(pal.sunColor, pal.sunIntensity);
     this.sunLight.position.set(48, 56, 36);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(1024, 1024);
@@ -412,20 +459,20 @@ export class TankArenaEngine {
     this.scene.add(this.muzzleLight);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.env = buildBattlefieldEnvironment(maxAniso);
+    this.env = buildBattlefieldEnvironment(maxAniso, this.currentMission);
     this.scene.add(this.env.group);
     this.staticObstacleCount = this.env.obstacles.length;
 
     this.tankRig = buildPlayerTankRig();
     this.scene.add(this.tankRig.root);
 
-    this.enemyTanks = createEnemyTanks(groundHeightAt);
+    this.enemyTanks = createEnemyTanks(groundHeightAt, this.currentMission.enemies);
     this.enemyRigs = this.enemyTanks.map((enemy, idx) => {
       const tilt = idx % 2 === 0 ? 1 : -1;
       const rig =
         enemy.unitType === 'artillery'
           ? buildArtilleryRig(tilt)
-          : buildEnemyTankRig(tilt);
+          : buildEnemyTankRig(tilt, Boolean(enemy.isHvt));
       rig.syncFromState(enemy);
       this.scene.add(rig.root);
       return rig;
@@ -462,7 +509,11 @@ export class TankArenaEngine {
     this.scene.add(this.smokePool.mesh);
 
     const initSpec = getTankClassSpec(this.selectedTankClass);
-    this.tankState = createInitialTankState(groundHeightAt, this.selectedTankClass);
+    this.tankState = createInitialTankState(
+      groundHeightAt,
+      this.selectedTankClass,
+      this.currentMission.playerSpawn,
+    );
     this.camState = createInitialCameraState(this.tankState);
     this.reloadState = createInitialReloadState(initSpec.reloadDuration);
     this.smokeState = createInitialSmokeState();
@@ -525,13 +576,17 @@ export class TankArenaEngine {
     this.scheduleNextFrame(true);
   }
 
-  private createSkyDome(): THREE.Mesh {
+  private createSkyDome(
+    horizonHex = '#d7c7a9',
+    midHex = '#b6c8d2',
+    zenithHex = '#7fa0bd',
+  ): THREE.Mesh {
     const geo = new THREE.SphereGeometry(290, 24, 14);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    const horizon = new THREE.Color('#d7c7a9');
-    const midSky = new THREE.Color('#b6c8d2');
-    const zenith = new THREE.Color('#7fa0bd');
+    const horizon = new THREE.Color(horizonHex);
+    const midSky = new THREE.Color(midHex);
+    const zenith = new THREE.Color(zenithHex);
     const c = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -631,7 +686,11 @@ export class TankArenaEngine {
   public setTankClass(tankClass: TankClassId): void {
     this.selectedTankClass = tankClass;
     const spec = getTankClassSpec(tankClass);
-    this.tankState = createInitialTankState(groundHeightAt, tankClass);
+    this.tankState = createInitialTankState(
+      groundHeightAt,
+      tankClass,
+      this.currentMission.playerSpawn,
+    );
     this.reloadState = createInitialReloadState(spec.reloadDuration);
     this.smokeState = createInitialSmokeState();
     this.smokeCloud.active = false;
@@ -644,17 +703,97 @@ export class TankArenaEngine {
     this.callbacks.onSmokeBarFrame?.(1, false, true);
   }
 
-  public resetTank(): void {
+  public loadMission(missionId: MissionId, targetPhase?: GamePhase): void {
+    const nextMission = getMissionById(missionId);
+    const sameMission = nextMission.id === this.currentMission.id;
+    this.currentMission = nextMission;
+    this.objectiveState = createInitialObjectiveState(nextMission);
+
+    if (!sameMission) {
+      setActiveTerrainConfig(
+        nextMission.craters,
+        nextMission.ridgelines,
+        nextMission.playerSpawn.x,
+        nextMission.playerSpawn.z,
+      );
+
+      // Update atmosphere & lighting palette
+      const pal = nextMission.palette;
+      this.scene.background = new THREE.Color(pal.horizonHex);
+      this.scene.fog = new THREE.FogExp2(pal.horizonHex, pal.fogDensity);
+      this.sunLight.color.set(pal.sunColor);
+      this.sunLight.intensity = pal.sunIntensity;
+
+      this.scene.remove(this.skyDome);
+      this.skyDome.geometry.dispose();
+      (this.skyDome.material as THREE.Material).dispose();
+      this.skyDome = this.createSkyDome(pal.horizonHex, pal.skyMid, pal.skyZenith);
+      this.scene.add(this.skyDome);
+
+      // Rebuild terrain, cover, rocks, scrub, and optional Hold Zone
+      this.scene.remove(this.env.group);
+      this.env.dispose();
+      const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+      this.env = buildBattlefieldEnvironment(maxAniso, nextMission);
+      this.scene.add(this.env.group);
+      this.staticObstacleCount = this.env.obstacles.length;
+
+      // Rebuild enemy rigs for new mission roster
+      for (const rig of this.enemyRigs) {
+        this.scene.remove(rig.root);
+        rig.dispose();
+      }
+      this.enemyTanks = createEnemyTanks(groundHeightAt, nextMission.enemies);
+      this.enemyRigs = this.enemyTanks.map((enemy, idx) => {
+        const tilt = idx % 2 === 0 ? 1 : -1;
+        const rig =
+          enemy.unitType === 'artillery'
+            ? buildArtilleryRig(tilt)
+            : buildEnemyTankRig(tilt, Boolean(enemy.isHvt));
+        rig.syncFromState(enemy);
+        this.scene.add(rig.root);
+        return rig;
+      });
+
+      this.drivingObstacles = [
+        ...this.env.obstacles,
+        ...this.enemyTanks.map((e) => ({
+          x: e.x,
+          z: e.z,
+          radius: e.radius,
+          height: e.height,
+        })),
+      ];
+      this.enemyObstaclesScratch = [
+        ...this.env.obstacles,
+        ...Array.from({ length: this.enemyTanks.length }, () => ({
+          x: 0,
+          z: 0,
+          radius: 2.5,
+          height: 2.4,
+        })),
+      ];
+    }
+
+    this.resetTank(targetPhase);
+  }
+
+  public resetTank(targetPhase?: GamePhase): void {
     const spec = getTankClassSpec(this.selectedTankClass);
-    this.tankState = createInitialTankState(groundHeightAt, this.selectedTankClass);
-    this.enemyTanks = createEnemyTanks(groundHeightAt);
+    this.tankState = createInitialTankState(
+      groundHeightAt,
+      this.selectedTankClass,
+      this.currentMission.playerSpawn,
+    );
+    this.enemyTanks = createEnemyTanks(groundHeightAt, this.currentMission.enemies);
     for (let i = 0; i < this.enemyTanks.length; i++) {
       this.enemyRigs[i].syncFromState(this.enemyTanks[i]);
     }
+    this.objectiveState = createInitialObjectiveState(this.currentMission);
     this.syncPlayerDrivingObstacles();
     this.cameraMode = 'chase';
     this.chaseAimActive = false;
-    this.gunnerTargetYaw = 0;
+    this.gunnerTargetYaw = this.currentMission.playerSpawn.yaw;
     this.gunnerTargetPitch = 0.03;
     this.lastPointerX = null;
     this.lastPointerY = null;
@@ -673,12 +812,15 @@ export class TankArenaEngine {
     this.gameOutcome = null;
     this.pendingOutcome = null;
     this.outcomeDelayTimer = 0;
+    this.missionCompleteNotified = false;
     this.muzzleLight.intensity = 0;
     this.effectsPool.clearAll();
     this.camState = createInitialCameraState(this.tankState);
     this.clearHeldInputs();
     this.syncTankAndCameraImmediate();
-    if (this.phase !== 'title') {
+    if (targetPhase) {
+      this.setPhase(targetPhase);
+    } else if (this.phase !== 'title' && this.phase !== 'briefing') {
       this.setPhase('playing');
     }
     this.emitHud(true);
@@ -829,28 +971,23 @@ export class TankArenaEngine {
     }
 
     if (this.phase === 'title') {
-      if (
-        code === 'Enter' ||
-        code === 'Space' ||
-        code === 'KeyW' ||
-        code === 'KeyA' ||
-        code === 'KeyS' ||
-        code === 'KeyD' ||
-        code === 'ArrowUp' ||
-        code === 'ArrowDown' ||
-        code === 'ArrowLeft' ||
-        code === 'ArrowRight'
-      ) {
+      if (code === 'Enter' || code === 'Space') {
+        this.setPhase('briefing');
+      }
+      return;
+    }
+
+    if (this.phase === 'briefing') {
+      if (code === 'Enter' || code === 'Space') {
         this.setPhase('playing');
-        if (code !== 'Enter' && code !== 'Space') {
-          this.keysPressed.add(code);
-        }
+      } else if (code === 'Escape') {
+        this.setPhase('title');
       }
       return;
     }
 
     if (this.phase === 'gameover') {
-      if (code === 'Enter' || code === 'Space' || code === 'KeyR') {
+      if (code === 'KeyR') {
         this.resetTank();
       }
       return;
@@ -986,16 +1123,17 @@ export class TankArenaEngine {
     const hullRelativeDeg =
       ((this.tankState.turretWorldYaw - this.tankState.yaw) * 180) / Math.PI;
 
+    const sinY = Math.sin(this.tankState.turretWorldYaw);
+    const cosY = Math.cos(this.tankState.turretWorldYaw);
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+    const rightX = cosY;
+    const rightZ = -sinY;
+
     let smokeNx = 0;
     let smokeNy = 0;
     let smokeFade = 0;
     if (this.smokeCloud.active) {
-      const sinY = Math.sin(this.tankState.turretWorldYaw);
-      const cosY = Math.cos(this.tankState.turretWorldYaw);
-      const fwdX = -sinY;
-      const fwdZ = -cosY;
-      const rightX = cosY;
-      const rightZ = -sinY;
       const dx = this.smokeCloud.x - this.tankState.x;
       const dz = this.smokeCloud.z - this.tankState.z;
       const localRight = dx * rightX + dz * rightZ;
@@ -1004,6 +1142,22 @@ export class TankArenaEngine {
       smokeNy = -localFwd / RADAR_PARAMS.maxRange;
       const lifeNorm = this.smokeCloud.age / Math.max(0.1, this.smokeCloud.duration);
       smokeFade = lifeNorm > 0.75 ? Math.max(0, 1 - (lifeNorm - 0.75) / 0.25) : 1;
+    }
+
+    let hzNx = 0;
+    let hzNy = 0;
+    let hzRadiusNorm = 0;
+    const hz = this.currentMission.holdZone;
+    if (hz) {
+      const dx = hz.x - this.tankState.x;
+      const dz = hz.z - this.tankState.z;
+      const localRight = dx * rightX + dz * rightZ;
+      const localFwd = dx * fwdX + dz * fwdZ;
+      const dist = Math.hypot(localRight, localFwd);
+      const scale = dist > RADAR_PARAMS.maxRange ? 1 / dist : 1 / RADAR_PARAMS.maxRange;
+      hzNx = localRight * scale;
+      hzNy = -localFwd * scale;
+      hzRadiusNorm = hz.radius / RADAR_PARAMS.maxRange;
     }
 
     this.callbacks.onRadarFrame({
@@ -1016,6 +1170,13 @@ export class TankArenaEngine {
         ny: smokeNy,
         radiusNorm: this.smokeCloud.radius / RADAR_PARAMS.maxRange,
         fade: smokeFade,
+      },
+      holdZoneBlip: {
+        active: Boolean(hz),
+        nx: hzNx,
+        ny: hzNy,
+        radiusNorm: hzRadiusNorm,
+        playerInZone: this.objectiveState.playerInZone,
       },
     });
   }
@@ -1044,6 +1205,8 @@ export class TankArenaEngine {
     const playerHitFlash = this.tankState.hitFlashTimer > 0;
     const playerHitSig = `${this.tankState.lastHitArc ?? ''}:${this.tankState.lastHitDamage}:${this.playerHitIsSplash ? 1 : 0}:${playerHitVisible ? 1 : 0}:${playerHitFlash ? 1 : 0}`;
     const outcomeSig = `${this.gameOutcome ?? ''}:${Math.floor(this.elapsedSec)}`;
+    const holdTenths = Math.floor(this.objectiveState.holdElapsedSec * 10);
+    const objectiveSig = `${this.currentMission.id}:${holdTenths}:${this.objectiveState.playerInZone ? 1 : 0}:${this.objectiveState.hvtHp}:${this.objectiveState.hvtDestroyed ? 1 : 0}:${this.objectiveState.completed ? 1 : 0}`;
 
     let enemiesRemaining = 0;
     let enemySig = '';
@@ -1069,6 +1232,7 @@ export class TankArenaEngine {
       smokeTenths !== this.lastHudSmokeTenths ||
       playerConcealed !== this.lastHudPlayerConcealed ||
       playerHp !== this.lastHudPlayerHp ||
+      objectiveSig !== this.lastHudObjectiveSig ||
       playerHitSig !== this.lastPlayerHitSig ||
       outcomeSig !== this.lastOutcomeSig ||
       enemySig !== this.lastEnemySig
@@ -1085,6 +1249,7 @@ export class TankArenaEngine {
       this.lastHudSmokeTenths = smokeTenths;
       this.lastHudPlayerConcealed = playerConcealed;
       this.lastHudPlayerHp = playerHp;
+      this.lastHudObjectiveSig = objectiveSig;
       this.lastPlayerHitSig = playerHitSig;
       this.lastOutcomeSig = outcomeSig;
       this.lastEnemySig = enemySig;
@@ -1093,6 +1258,7 @@ export class TankArenaEngine {
         id: e.id,
         label: e.label,
         unitType: e.unitType,
+        isHvt: Boolean(e.isHvt),
         hp: e.hp,
         maxHp: e.maxHp,
         destroyed: e.destroyed,
@@ -1104,6 +1270,20 @@ export class TankArenaEngine {
       }));
 
       this.callbacks.onHudUpdate({
+        missionId: this.currentMission.id,
+        missionCode: this.currentMission.code,
+        missionName: this.currentMission.name,
+        objectiveType: this.currentMission.objectiveType,
+        objectiveLabel: this.currentMission.objectiveLabel,
+        objectiveLine: this.currentMission.objectiveLine,
+        objectiveCompleted: this.objectiveState.completed,
+        holdElapsedSec: this.objectiveState.holdElapsedSec,
+        holdTargetSec: this.objectiveState.holdTargetSec,
+        playerInZone: this.objectiveState.playerInZone,
+        hvtLabel: this.objectiveState.hvtLabel,
+        hvtHp: this.objectiveState.hvtHp,
+        hvtMaxHp: this.objectiveState.hvtMaxHp,
+        hvtDestroyed: this.objectiveState.hvtDestroyed,
         tankClass: this.tankState.tankClass,
         speedKmh,
         headingDeg,
@@ -1148,17 +1328,17 @@ export class TankArenaEngine {
     const frameDt = Math.min(Math.max(rawDt, 0.001), 0.22);
     const dt = Math.min(frameDt, 0.05);
 
-    if (this.phase === 'title') {
-      this.titleOrbitAngle += frameDt * 0.16;
-      const dist = 12.2;
+    if (this.phase === 'title' || this.phase === 'briefing') {
+      this.titleOrbitAngle += frameDt * 0.14;
+      const dist = this.phase === 'briefing' ? 14.5 : 12.2;
       const cx = this.tankState.x + Math.sin(this.titleOrbitAngle) * dist;
       const cz = this.tankState.z + Math.cos(this.titleOrbitAngle) * dist;
       const cy = Math.max(
-        this.tankState.y + 4.4,
-        groundHeightAt(cx, cz) + 1.8,
+        this.tankState.y + (this.phase === 'briefing' ? 5.8 : 4.4),
+        groundHeightAt(cx, cz) + 2.0,
       );
       this.camera.position.set(cx, cy, cz);
-      this.camera.lookAt(this.tankState.x, this.tankState.y + 1.4, this.tankState.z - 1.5);
+      this.camera.lookAt(this.tankState.x, this.tankState.y + 1.4, this.tankState.z - 2.5);
     } else if (this.phase === 'playing') {
       if (this.hitstopTimer > 0) {
         this.hitstopTimer = Math.max(0, this.hitstopTimer - frameDt);
@@ -1367,10 +1547,8 @@ export class TankArenaEngine {
         }
 
         // Update enemy hit flashes, recoil, muzzle flash, callout decay & KO animation
-        let allEnemiesDestroyed = true;
         for (let i = 0; i < this.enemyTanks.length; i++) {
           const e = this.enemyTanks[i];
-          if (!e.destroyed) allEnemiesDestroyed = false;
           if (e.hitFlashTimer > 0) {
             e.hitFlashTimer = Math.max(0, e.hitFlashTimer - frameDt);
           }
@@ -1393,12 +1571,32 @@ export class TankArenaEngine {
           this.enemyRigs[i].syncFromState(e);
         }
 
+        // Step active campaign mission objective (destroy_all, hold_position, eliminate_hvt)
+        const prevInZone = this.objectiveState.playerInZone;
+        stepMissionObjective(
+          this.objectiveState,
+          this.currentMission,
+          this.tankState,
+          this.enemyTanks,
+          frameDt,
+        );
+        if (this.objectiveState.playerInZone !== prevInZone) {
+          combatStateChanged = true;
+        }
+        if (this.env.updateHoldZone && this.currentMission.holdZone) {
+          this.env.updateHoldZone(
+            this.elapsedSec,
+            this.objectiveState.playerInZone,
+            this.objectiveState.holdElapsedSec / Math.max(1, this.objectiveState.holdTargetSec),
+          );
+        }
+
         // Check victory / defeat transition with a brief impact beat
         if (this.pendingOutcome === null) {
           if (this.tankState.destroyed) {
             this.pendingOutcome = 'defeat';
             this.outcomeDelayTimer = 0.68;
-          } else if (allEnemiesDestroyed) {
+          } else if (this.objectiveState.completed) {
             this.pendingOutcome = 'victory';
             this.outcomeDelayTimer = 0.68;
           }
@@ -1407,6 +1605,10 @@ export class TankArenaEngine {
           if (this.outcomeDelayTimer === 0) {
             this.gameOutcome = this.pendingOutcome;
             if (this.gameOutcome === 'victory') {
+              if (!this.missionCompleteNotified) {
+                this.missionCompleteNotified = true;
+                this.callbacks.onMissionComplete?.(this.currentMission.id);
+              }
               tankSound.playVictoryFanfare();
             } else {
               tankSound.playDefeatSting();

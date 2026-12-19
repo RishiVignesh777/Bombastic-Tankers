@@ -38,6 +38,27 @@ export const RIDGELINES: readonly RidgeSpec[] = [
   { x1: -42, z1: -76, x2: 26, z2: -82, width: 18, height: 5.6 },
 ];
 
+let activeCraters: readonly CraterSpec[] = CRATERS;
+let activeRidgelines: readonly RidgeSpec[] = RIDGELINES;
+let activeSpawnX = 0;
+let activeSpawnZ = 0;
+
+export function setActiveTerrainConfig(
+  craters: readonly CraterSpec[] = CRATERS,
+  ridgelines: readonly RidgeSpec[] = RIDGELINES,
+  spawnX = 0,
+  spawnZ = 0,
+): void {
+  activeCraters = craters;
+  activeRidgelines = ridgelines;
+  activeSpawnX = spawnX;
+  activeSpawnZ = spawnZ;
+}
+
+export function getActiveCraters(): readonly CraterSpec[] {
+  return activeCraters;
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
@@ -85,8 +106,8 @@ export function groundHeightAt(x: number, z: number): number {
   let h = swell1 + swell2 + micro;
 
   // Low tactical ridgelines
-  for (let i = 0; i < RIDGELINES.length; i++) {
-    const r = RIDGELINES[i];
+  for (let i = 0; i < activeRidgelines.length; i++) {
+    const r = activeRidgelines[i];
     const d = distToSegment(x, z, r.x1, r.z1, r.x2, r.z2);
     if (d < r.width) {
       const k = 1 - smoothstep(0, r.width, d);
@@ -96,14 +117,14 @@ export function groundHeightAt(x: number, z: number): number {
     }
   }
 
-  // Keep central spawn clearing (radius 13m) relatively flat & gently graded
-  const spawnDist = Math.hypot(x, z);
+  // Keep player spawn clearing gently graded
+  const spawnDist = Math.hypot(x - activeSpawnX, z - activeSpawnZ);
   const spawnFlatten = smoothstep(5, 16, spawnDist);
   h *= 0.12 + 0.88 * spawnFlatten;
 
-  // Craters (applied after spawn flattening; all craters are outside spawn clearing)
-  for (let i = 0; i < CRATERS.length; i++) {
-    const c = CRATERS[i];
+  // Craters (applied after spawn flattening)
+  for (let i = 0; i < activeCraters.length; i++) {
+    const c = activeCraters[i];
     const d = Math.hypot(x - c.x, z - c.z);
     h += evaluateCraterOffset(d, c);
   }
@@ -152,8 +173,8 @@ export function groundNormalAt(
  */
 export function craterMaskAt(x: number, z: number): number {
   let mask = 0;
-  for (let i = 0; i < CRATERS.length; i++) {
-    const c = CRATERS[i];
+  for (let i = 0; i < activeCraters.length; i++) {
+    const c = activeCraters[i];
     const d = Math.hypot(x - c.x, z - c.z);
     if (d < c.radius * 1.15) {
       const m = 1 - smoothstep(c.radius * 0.35, c.radius * 1.15, d);

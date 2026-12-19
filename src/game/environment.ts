@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import {
   ARENA_PLAYABLE_RADIUS,
-  CRATERS,
   TERRAIN_SEGMENTS,
   TERRAIN_SIZE,
   craterMaskAt,
+  getActiveCraters,
   groundHeightAt,
 } from './terrain';
 import { ENEMY_SPAWNS, ObstacleCollider } from './physics';
+import { MissionSpec } from './missions';
 
 function mulberry32(seed: number): () => number {
   let t = seed >>> 0;
@@ -92,7 +93,10 @@ function createDesertTextures(maxAnisotropy: number): {
  * Builds the rolling desert/scrubland terrain mesh with vertex coloration
  * for ochre flats, olive scrub patches, scorched crater bowls, and rocky rim ridges.
  */
-function buildTerrainMesh(maxAnisotropy: number): {
+function buildTerrainMesh(
+  maxAnisotropy: number,
+  mission?: MissionSpec,
+): {
   mesh: THREE.Mesh;
   disposables: Array<{ dispose: () => void }>;
 } {
@@ -108,11 +112,12 @@ function buildTerrainMesh(maxAnisotropy: number): {
   const count = pos.count;
   const colors = new Float32Array(count * 3);
 
-  const ochreSand = new THREE.Color('#c6a777');
-  const oliveScrub = new THREE.Color('#8c8858');
-  const craterDirt = new THREE.Color('#6f6350');
-  const ridgeRock = new THREE.Color('#8f8470');
-  const rimCliff = new THREE.Color('#776e5c');
+  const pal = mission?.palette;
+  const ochreSand = new THREE.Color(pal?.sandHex ?? '#c6a777');
+  const oliveScrub = new THREE.Color(pal?.scrubHex ?? '#8c8858');
+  const craterDirt = new THREE.Color(pal?.craterHex ?? '#6f6350');
+  const ridgeRock = new THREE.Color(pal?.ridgeHex ?? '#8f8470');
+  const rimCliff = new THREE.Color(pal?.cliffHex ?? '#776e5c');
   const tmpColor = new THREE.Color();
 
   for (let i = 0; i < count; i++) {
@@ -330,28 +335,32 @@ function createWallBarrierGroup(
 export interface BattlefieldEnvironment {
   group: THREE.Group;
   obstacles: ObstacleCollider[];
+  updateHoldZone?: (elapsedSec: number, playerInZone: boolean, progressRatio: number) => void;
   dispose: () => void;
 }
 
 /**
- * Constructs the full open battlefield arena:
- * - Rolling desert/scrubland terrain with craters and low ridgelines
- * - Instanced scattered sandstone/granite rocks & dry scrub tufts
- * - Composite military bunkers and defensive wall barriers
+ * Constructs a battlefield arena configured by the active MissionSpec:
+ * - Rolling desert/scrubland terrain with per-mission craters, ridgelines, and palette
+ * - Instanced scattered rocks & dry scrub tufts avoiding spawns and obstacles
+ * - Composite military bunkers, defensive wall barriers, and optional Hold Zone beacon
  */
-export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldEnvironment {
+export function buildBattlefieldEnvironment(
+  maxAnisotropy: number,
+  mission?: MissionSpec,
+): BattlefieldEnvironment {
   const group = new THREE.Group();
   const obstacles: ObstacleCollider[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
 
   // 1. Terrain mesh
-  const terrain = buildTerrainMesh(maxAnisotropy);
+  const terrain = buildTerrainMesh(maxAnisotropy, mission);
   group.add(terrain.mesh);
   disposables.push(...terrain.disposables);
 
   // 2. Shared earth-tone military materials for bunkers & walls
   const concreteMat = new THREE.MeshStandardMaterial({
-    color: '#888376',
+    color: mission?.palette.concreteHex ?? '#888376',
     roughness: 0.86,
     metalness: 0.05,
   });
@@ -366,14 +375,14 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
     metalness: 0.05,
   });
   const bermMat = new THREE.MeshStandardMaterial({
-    color: '#9b8662',
+    color: mission?.palette.sandHex ?? '#9b8662',
     roughness: 0.95,
     metalness: 0.02,
   });
   disposables.push(concreteMat, darkConcreteMat, slitMat, bermMat);
 
-  // 3. Bunkers & Defensive Walls (visible in spawn vista & flanking sectors)
-  const bunkerPlacements = [
+  // 3. Bunkers & Defensive Walls
+  const bunkerPlacements = mission?.bunkers ?? [
     { x: -21, z: -38, yaw: 0.42, colliderR: 4.5 },
     { x: 32, z: -26, yaw: -0.68, colliderR: 4.5 },
     { x: -16, z: 38, yaw: 2.75, colliderR: 4.5 },
@@ -392,7 +401,7 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
     obstacles.push({ x: b.x, z: b.z, radius: b.colliderR, height: 2.85 });
   }
 
-  const wallPlacements = [
+  const wallPlacements = mission?.walls ?? [
     { x: 11, z: -27, yaw: -0.25, length: 9.0 },
     { x: -34, z: -6, yaw: 1.15, length: 10.0 },
     { x: 26, z: 22, yaw: 0.65, length: 8.5 },
@@ -417,6 +426,114 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
     );
   }
 
+  // Optional 3D Hold Position Zone perimeter ring + corner relay pylons
+  let updateHoldZone:
+    | ((elapsedSec: number, playerInZone: boolean, progressRatio: number) => void)
+    | undefined;
+  if (mission?.holdZone) {
+    const hz = mission.holdZone;
+    const hzGroup = new THREE.Group();
+    const centerY = groundHeightAt(hz.x, hz.z);
+    hzGroup.position.set(hz.x, centerY + 0.16, hz.z);
+
+    const ringGeo = new THREE.RingGeometry(hz.radius - 0.55, hz.radius, 64);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: '#e6b85c',
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    hzGroup.add(ringMesh);
+
+    const discGeo = new THREE.CircleGeometry(hz.radius - 0.55, 48);
+    discGeo.rotateX(-Math.PI / 2);
+    const discMat = new THREE.MeshBasicMaterial({
+      color: '#e6b85c',
+      transparent: true,
+      opacity: 0.1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const discMesh = new THREE.Mesh(discGeo, discMat);
+    hzGroup.add(discMesh);
+
+    const pylonGeo = new THREE.CylinderGeometry(0.18, 0.28, 3.6, 8);
+    const pylonMat = new THREE.MeshStandardMaterial({
+      color: '#34362f',
+      roughness: 0.6,
+      metalness: 0.5,
+    });
+    const lampGeo = new THREE.OctahedronGeometry(0.42, 0);
+    const lampMat = new THREE.MeshStandardMaterial({
+      color: '#e6b85c',
+      emissive: '#e6b85c',
+      emissiveIntensity: 1.25,
+      roughness: 0.25,
+    });
+
+    for (let i = 0; i < 4; i++) {
+      const ang = (i * Math.PI) / 2 + Math.PI / 4;
+      const px = Math.cos(ang) * hz.radius;
+      const pz = Math.sin(ang) * hz.radius;
+      const py = groundHeightAt(hz.x + px, hz.z + pz) - centerY;
+
+      const pylon = new THREE.Mesh(pylonGeo, pylonMat);
+      pylon.position.set(px, py + 1.6, pz);
+      pylon.castShadow = true;
+      hzGroup.add(pylon);
+
+      const lamp = new THREE.Mesh(lampGeo, lampMat);
+      lamp.position.set(px, py + 3.65, pz);
+      hzGroup.add(lamp);
+    }
+
+    // Center tall relay beacon beam (subtle translucent column visible across terrain)
+    const beamGeo = new THREE.CylinderGeometry(0.32, 0.9, 14, 12, 1, true);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: '#e6b85c',
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.set(0, 6.8, 0);
+    hzGroup.add(beam);
+
+    group.add(hzGroup);
+    disposables.push(
+      ringGeo,
+      ringMat,
+      discGeo,
+      discMat,
+      pylonGeo,
+      pylonMat,
+      lampGeo,
+      lampMat,
+      beamGeo,
+      beamMat,
+    );
+
+    const amberColor = new THREE.Color('#e6b85c');
+    const holdGreenColor = new THREE.Color('#8ec758');
+    updateHoldZone = (elapsedSec, playerInZone, progressRatio) => {
+      const pulse = 0.72 + 0.28 * Math.sin(elapsedSec * (playerInZone ? 5.2 : 2.2));
+      const c = playerInZone ? holdGreenColor : amberColor;
+      ringMat.color.copy(c);
+      discMat.color.copy(c);
+      lampMat.color.copy(c);
+      lampMat.emissive.copy(c);
+      beamMat.color.copy(c);
+      ringMat.opacity = 0.65 + 0.28 * pulse;
+      discMat.opacity = (playerInZone ? 0.16 : 0.08) + progressRatio * 0.1;
+      lampMat.emissiveIntensity = 1.0 + 0.7 * pulse;
+      beamMat.opacity = (playerInZone ? 0.18 : 0.1) * pulse;
+    };
+  }
+
   // 4. Instanced Scattered Rocks
   const rockGeo = createRockGeometry(9001, 1);
   const rockMat = new THREE.MeshStandardMaterial({
@@ -427,39 +544,52 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
   });
   disposables.push(rockGeo, rockMat);
 
-  const rockCount = 135;
+  const rockCount = mission?.rockCount ?? 135;
   const rocksMesh = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
   rocksMesh.castShadow = true;
   rocksMesh.receiveShadow = true;
 
-  const rand = mulberry32(1337);
+  const rand = mulberry32(mission?.rockSeed ?? 1337);
   const dummy = new THREE.Object3D();
-  const rockPalette = [
-    new THREE.Color('#8c7a62'),
-    new THREE.Color('#736b5c'),
-    new THREE.Color('#9d8a6b'),
-    new THREE.Color('#646158'),
-  ];
+  const rockPalette = (
+    mission?.palette.rockPalette ?? ['#8c7a62', '#736b5c', '#9d8a6b', '#646158']
+  ).map((hex) => new THREE.Color(hex));
+
+  const spawnsToAvoid = mission?.enemies ?? ENEMY_SPAWNS;
+  const playerSpawn = mission?.playerSpawn ?? { x: 0, z: 0 };
+  const cratersToAvoid = getActiveCraters();
 
   let placedRocks = 0;
   let attempts = 0;
-  while (placedRocks < rockCount && attempts < 1200) {
+  while (placedRocks < rockCount && attempts < 1400) {
     attempts++;
     const angle = rand() * Math.PI * 2;
     const radius = 15 + Math.pow(rand(), 0.72) * (ARENA_PLAYABLE_RADIUS - 12);
     const rx = Math.cos(angle) * radius;
     const rz = Math.sin(angle) * radius;
 
-    // Keep clear of crater interiors and bunkers/walls
+    // Keep clear of player spawn, hold zone, crater interiors, and bunkers/walls
     let blocked = false;
-    for (const c of CRATERS) {
-      if (Math.hypot(rx - c.x, rz - c.z) < c.radius * 0.9) {
-        blocked = true;
-        break;
+    if (Math.hypot(rx - playerSpawn.x, rz - playerSpawn.z) < 12) {
+      blocked = true;
+    }
+    if (
+      !blocked &&
+      mission?.holdZone &&
+      Math.hypot(rx - mission.holdZone.x, rz - mission.holdZone.z) < mission.holdZone.radius + 2.5
+    ) {
+      blocked = true;
+    }
+    if (!blocked) {
+      for (const c of cratersToAvoid) {
+        if (Math.hypot(rx - c.x, rz - c.z) < c.radius * 0.9) {
+          blocked = true;
+          break;
+        }
       }
     }
     if (!blocked) {
-      for (const sp of ENEMY_SPAWNS) {
+      for (const sp of spawnsToAvoid) {
         if (Math.hypot(rx - sp.x, rz - sp.z) < 7.5) {
           blocked = true;
           break;
@@ -514,7 +644,7 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
   });
   disposables.push(scrubGeo, scrubMat);
 
-  const scrubCount = 190;
+  const scrubCount = mission?.scrubCount ?? 190;
   const scrubMesh = new THREE.InstancedMesh(scrubGeo, scrubMat, scrubCount);
   scrubMesh.castShadow = false;
   scrubMesh.receiveShadow = true;
@@ -534,7 +664,7 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
     const sz = Math.sin(angle) * radius;
 
     let nearObstacle = false;
-    for (const sp of ENEMY_SPAWNS) {
+    for (const sp of spawnsToAvoid) {
       if (Math.hypot(sx - sp.x, sz - sp.z) < 5.5) {
         nearObstacle = true;
         break;
@@ -568,6 +698,7 @@ export function buildBattlefieldEnvironment(maxAnisotropy: number): BattlefieldE
   return {
     group,
     obstacles,
+    updateHoldZone,
     dispose: () => {
       for (const d of disposables) d.dispose();
     },
