@@ -187,6 +187,11 @@ function createInitialHud(mission: MissionSpec, classSpec: ReturnType<typeof get
     zoneRemaining: [zoneTotals[0], zoneTotals[1], zoneTotals[2]],
     zoneTotals,
     radarRange: mission.radarRange ?? 75,
+    coverCalloutVisible: false,
+    coverCalloutKind: null,
+    coverCalloutHp: 0,
+    coverCalloutMaxHp: 0,
+    coverCalloutDestroyed: false,
   };
 }
 
@@ -1127,6 +1132,39 @@ export default function App() {
               </svg>
             )}
           </div>
+
+          {hud.coverCalloutVisible && hud.coverCalloutKind && (
+            <div
+              className="fixed left-1/2 top-[59%] -translate-x-1/2 z-10 pointer-events-none bg-[#181a14]/88 border border-[#96896b]/60 px-2.5 py-1 min-w-[126px]"
+              data-testid="cover-hit-callout"
+              data-cover-kind={hud.coverCalloutKind}
+              data-cover-destroyed={hud.coverCalloutDestroyed ? 'true' : 'false'}
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-display font-bold tracking-wider uppercase">
+                <span className={hud.coverCalloutDestroyed ? 'text-[#e8673a]' : 'text-[#e6b85c]'}>
+                  {hud.coverCalloutDestroyed
+                    ? `${hud.coverCalloutKind} Destroyed`
+                    : `${hud.coverCalloutKind} Hit`}
+                </span>
+                <span className="tabular-nums text-[#f3ecdc]">
+                  {hud.coverCalloutHp}/{hud.coverCalloutMaxHp}
+                </span>
+              </div>
+              <div className="w-full h-1 bg-[#11130e] mt-0.5 overflow-hidden">
+                <div
+                  className="h-full origin-left transition-transform duration-150"
+                  style={{
+                    transform: `scaleX(${hud.coverCalloutMaxHp > 0 ? Math.max(0, hud.coverCalloutHp / hud.coverCalloutMaxHp) : 0})`,
+                    backgroundColor: hud.coverCalloutDestroyed
+                      ? '#d9482e'
+                      : hud.coverCalloutHp / Math.max(1, hud.coverCalloutMaxHp) > 0.45
+                        ? '#d9b56c'
+                        : '#d9693b',
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           {/* Tidy Perimeter HUD: Top-Right Controls & Bottom-Left Unified Tactical Cluster */}
           <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 sm:p-5">

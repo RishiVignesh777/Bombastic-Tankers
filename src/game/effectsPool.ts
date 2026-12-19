@@ -433,11 +433,26 @@ export class BallisticEffectsPool {
   }
 
   public clearAll(): void {
-    for (const s of this.shells) s.active = false;
-    for (const p of this.impactParticles) p.active = false;
-    for (const b of this.blastParticles) b.active = false;
+    _dummy.position.set(0, -100, 0);
+    _dummy.scale.setScalar(0.001);
+    _dummy.quaternion.identity();
+    _dummy.updateMatrix();
+    for (let i = 0; i < MAX_SHELLS; i++) {
+      this.shells[i].active = false;
+      this.shellMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.shellMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < IMPACT_POOL_SIZE; i++) {
+      this.impactParticles[i].active = false;
+      this.impactMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.impactMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < BLAST_POOL_SIZE; i++) {
+      this.blastParticles[i].active = false;
+      this.blastMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.blastMesh.instanceMatrix.needsUpdate = true;
     for (const r of this.artyRingMeshes) r.group.visible = false;
-    this.syncVisuals(0);
   }
 
   public dispose(): void {

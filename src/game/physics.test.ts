@@ -11,7 +11,9 @@ import {
   ARTILLERY_PARAMS,
   BALLISTICS_PARAMS,
   CAMERA_PARAMS,
+  COVER_HP_BY_KIND,
   ENEMY_PARAMS,
+  ObstacleCollider,
   SMOKE_PARAMS,
   ShellImpact,
   ShellState,
@@ -30,8 +32,10 @@ import {
   createInitialReloadState,
   createInitialSmokeState,
   createInitialTankState,
+  damageObstacle,
   deploySmokeScreen,
   getTankClassSpec,
+  hasBlastLineOfSight,
   hasLineOfSight,
   isPointInSmoke,
   normalizeAngle,
@@ -700,3 +704,96 @@ test('tactical smoke screen enforces duration & cooldown, blocks LOS, breaks ene
   assert.equal(vanguard.aiMode, 'patrol', 'tank reverts to patrol quickly when sightline is smoked');
   assert.equal(arty.aiMode, 'patrol', 'artillery loses spotter lock when player hides in smoke');
 });
+
+test('destructible cover chips down under shells, shares HP across wall segments, collapses to expose targets, and leaves terrain indestructible', () => {
+  const flatGround = () => 0;
+  const wallMax = COVER_HP_BY_KIND.wall;
+  const obstacles: ObstacleCollider[] = [
+    { x: -2.2, z: -12, radius: 2.3, height: 2.35, id: 'wall-0', kind: 'wall', hp: wallMax, maxHp: wallMax, destroyed: false },
+    { x: 2.2, z: -12, radius: 2.3, height: 2.35, id: 'wall-0', kind: 'wall', hp: wallMax, maxHp: wallMax, destroyed: false },
+    { x: 0, z: -30, radius: 2.4, height: 2.4, id: 'rock-0', kind: 'rock', hp: COVER_HP_BY_KIND.rock, maxHp: COVER_HP_BY_KIND.rock, destroyed: false },
+  ];
+
+  // Intact wall blocks LOS, blast LOS, and tank movement
+  assert.equal(hasLineOfSight(-2.2, 0, 0, -2.2, 0, -24, obstacles, flatGround), false);
+  assert.equal(hasBlastLineOfSight(-2.2, 0, 0, -2.2, 0, -24, obstacles, flatGround), false);
+
+  const player = createInitialTankState(flatGround, 'medium', { x: -2.2, z: -8, yaw: 0 });
+  for (let i = 0; i < 20; i++) {
+    stepTankPhysics(player, { throttle: 1, steer: 0 }, obstacles, flatGround, 0.05);
+  }
+  assert.ok(player.z > -9.2, `intact wall must block tank driving through (z=${player.z.toFixed(2)})`);
+
+  // Chip left half of wall via shell, then right half -> shared HP pool updates both siblings
+  const pool: ShellState[] = Array.from({ length: 4 }, () => ({
+    active: false,
+    owner: 'player' as const,
+    shooterId: 'player',
+    shellKind: 'direct' as const,
+    x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+    age: 0, maxAge: 4, damage: 40,
+    targetX: 0, targetY: 0, targetZ: 0, splashRadius: 0, splashMaxDamage: 0,
+  }));
+  const impacts: ShellImpact[] = [];
+
+  // Shot 1: player shell hits left wall half (120 -> 80)
+  spawnShell(pool, -2.2, 1.2, -9, 0, 0, -1, 80, 'player', 'player', 40);
+  stepShells(pool, obstacles, flatGround, 0.05, impacts);
+  assert.equal(impacts[0]?.hitType, 'obstacle');
+  assert.equal(impacts[0]?.coverId, 'wall-0');
+  assert.equal(impacts[0]?.coverHp, 80);
+  assert.equal(impacts[0]?.coverDestroyed, false);
+  assert.equal(obstacles[1].hp, 80, 'sibling wall collider shares unified HP');
+
+  // Shot 2: enemy shell hits right wall half (80 -> 40)
+  spawnShell(pool, 2.2, 1.2, -15, 0, 0, 1, 80, 'enemy', 'en-1', 40);
+  stepShells(pool, obstacles, flatGround, 0.05, impacts);
+  assert.equal(impacts[0]?.coverHp, 40);
+  assert.equal(obstacles[0].hp, 40);
+
+  // Shot 3: finishing shot destroys entire wall
+  spawnShell(pool, -2.2, 1.2, -9, 0, 0, -1, 80, 'player', 'player', 40);
+  stepShells(pool, obstacles, flatGround, 0.05, impacts);
+  assert.equal(impacts[0]?.coverDestroyed, true);
+  assert.equal(obstacles[0].destroyed, true);
+  assert.equal(obstacles[1].destroyed, true);
+
+  // Destroyed wall no longer blocks LOS, blast splash, shells, or tank movement
+  assert.equal(hasLineOfSight(-2.2, 0, 0, -2.2, 0, -24, obstacles, flatGround), true);
+  assert.equal(hasBlastLineOfSight(-2.2, 0, 0, -2.2, 0, -24, obstacles, flatGround), true);
+
+  for (let i = 0; i < 40; i++) {
+    stepTankPhysics(player, { throttle: 1, steer: 0 }, obstacles, flatGround, 0.05);
+  }
+  assert.ok(player.z < -12, `tank should drive right through collapsed wall (z=${player.z.toFixed(2)})`);
+
+  // Ground / terrain stays indestructible
+  spawnShell(pool, 20, 1.2, 20, 0, -0.5, -1, 60, 'player', 'player', 40);
+  for (let i = 0; i < 20; i++) {
+    stepShells(pool, obstacles, flatGround, 0.05, impacts);
+    if (impacts.length > 0) break;
+  }
+  assert.equal(impacts[0]?.hitType, 'terrain');
+  assert.equal(impacts[0]?.coverId, undefined);
+  assert.equal(impacts[0]?.coverDestroyed, undefined);
+
+  // Artillery ground splash chips nearby boulder cover
+  const rockHpBefore = obstacles[2].hp!;
+  spawnArtilleryShell(pool, 0, 15, -26, 0, 0, -26, 'arty-1');
+  let rockSplashHit = false;
+  for (let i = 0; i < 60; i++) {
+    stepShells(pool, obstacles, flatGround, 0.05, impacts);
+    if (impacts.some((imp) => imp.coverId === 'rock-0' && imp.isSplash)) {
+      rockSplashHit = true;
+      break;
+    }
+  }
+  assert.equal(rockSplashHit, true, 'artillery splash should chip nearby cover');
+  assert.ok(obstacles[2].hp! < rockHpBefore);
+
+  // Direct damageObstacle on already-destroyed or indestructible obstacle returns damaged:false
+  assert.equal(damageObstacle(obstacles, 0, 40).damaged, false);
+  const indestructible: ObstacleCollider[] = [{ x: 0, z: 0, radius: 2 }];
+  assert.equal(damageObstacle(indestructible, 0, 40).damaged, false);
+});
+

@@ -10,7 +10,7 @@ import {
   getActiveTerrainSize,
   groundHeightAt,
 } from './terrain';
-import { ENEMY_SPAWNS, ObstacleCollider } from './physics';
+import { COVER_HP_BY_KIND, CoverKind, ENEMY_SPAWNS, ObstacleCollider } from './physics';
 import { MissionSpec } from './missions';
 
 function mulberry32(seed: number): () => number {
@@ -338,10 +338,50 @@ function createWallBarrierGroup(
   return group;
 }
 
+interface GroupCoverVisual {
+  type: 'group';
+  id: string;
+  kind: 'bunker' | 'wall';
+  group: THREE.Group;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  concreteMat: THREE.MeshStandardMaterial;
+  darkConcreteMat: THREE.MeshStandardMaterial;
+  baseConcreteColor: THREE.Color;
+  baseDarkColor: THREE.Color;
+  damageRatio: number; // 0 = intact, 1 = destroyed
+  shakeTimer: number;
+  collapsing: boolean;
+  collapseProgress: number; // 0..1
+  collapseDuration: number;
+}
+
+interface RockCoverVisual {
+  type: 'rock';
+  id: string;
+  kind: 'rock';
+  instanceIndex: number;
+  basePos: THREE.Vector3;
+  baseRot: THREE.Euler;
+  baseScale: THREE.Vector3;
+  baseColor: THREE.Color;
+  damageRatio: number;
+  shakeTimer: number;
+  collapsing: boolean;
+  collapseProgress: number;
+  collapseDuration: number;
+}
+
+type CoverVisualEntry = GroupCoverVisual | RockCoverVisual;
+
 export interface BattlefieldEnvironment {
   group: THREE.Group;
   obstacles: ObstacleCollider[];
   updateHoldZone?: (elapsedSec: number, playerInZone: boolean, progressRatio: number) => void;
+  onCoverImpact: (coverId: string, hp: number, maxHp: number, destroyed: boolean) => void;
+  updateCover: (dt: number) => void;
+  resetCover: () => void;
   dispose: () => void;
 }
 
@@ -387,24 +427,67 @@ export function buildBattlefieldEnvironment(
   });
   disposables.push(concreteMat, darkConcreteMat, slitMat, bermMat);
 
-  // 3. Bunkers & Defensive Walls
+  const coverVisuals = new Map<string, CoverVisualEntry>();
+  const activeCoverAnims = new Set<string>();
+  const scorchedConcrete = new THREE.Color('#3a352f');
+  const scorchedDark = new THREE.Color('#272420');
+  const scorchedRock = new THREE.Color('#38322b');
+  const _tmpCoverColor = new THREE.Color();
+  const _tmpCoverDummy = new THREE.Object3D();
+
+  // 3. Bunkers & Defensive Walls (each gets lightweight cloned materials for damage tinting)
   const bunkerPlacements = mission?.bunkers ?? [
     { x: -21, z: -38, yaw: 0.42, colliderR: 4.5 },
     { x: 32, z: -26, yaw: -0.68, colliderR: 4.5 },
     { x: -16, z: 38, yaw: 2.75, colliderR: 4.5 },
   ];
-  for (const b of bunkerPlacements) {
+  for (let bIdx = 0; bIdx < bunkerPlacements.length; bIdx++) {
+    const b = bunkerPlacements[bIdx];
+    const id = `bunker-${bIdx}`;
+    const maxHp = COVER_HP_BY_KIND.bunker;
+    const bConcrete = concreteMat.clone();
+    const bDark = darkConcreteMat.clone();
+    disposables.push(bConcrete, bDark);
+
     const bunker = createBunkerGroup(
       b.x,
       b.z,
       b.yaw,
-      concreteMat,
-      darkConcreteMat,
+      bConcrete,
+      bDark,
       slitMat,
       bermMat,
     );
     group.add(bunker);
-    obstacles.push({ x: b.x, z: b.z, radius: b.colliderR, height: 2.85 });
+    obstacles.push({
+      x: b.x,
+      z: b.z,
+      radius: b.colliderR,
+      height: 2.85,
+      id,
+      kind: 'bunker' as CoverKind,
+      hp: maxHp,
+      maxHp,
+      destroyed: false,
+    });
+    coverVisuals.set(id, {
+      type: 'group',
+      id,
+      kind: 'bunker',
+      group: bunker,
+      baseX: bunker.position.x,
+      baseY: bunker.position.y,
+      baseZ: bunker.position.z,
+      concreteMat: bConcrete,
+      darkConcreteMat: bDark,
+      baseConcreteColor: bConcrete.color.clone(),
+      baseDarkColor: bDark.color.clone(),
+      damageRatio: 0,
+      shakeTimer: 0,
+      collapsing: false,
+      collapseProgress: 0,
+      collapseDuration: 0.58,
+    });
   }
 
   const wallPlacements = mission?.walls ?? [
@@ -412,24 +495,69 @@ export function buildBattlefieldEnvironment(
     { x: -34, z: -6, yaw: 1.15, length: 10.0 },
     { x: 26, z: 22, yaw: 0.65, length: 8.5 },
   ];
-  for (const w of wallPlacements) {
+  for (let wIdx = 0; wIdx < wallPlacements.length; wIdx++) {
+    const w = wallPlacements[wIdx];
+    const id = `wall-${wIdx}`;
+    const maxHp = COVER_HP_BY_KIND.wall;
+    const wConcrete = concreteMat.clone();
+    const wDark = darkConcreteMat.clone();
+    disposables.push(wConcrete, wDark);
+
     const wall = createWallBarrierGroup(
       w.x,
       w.z,
       w.yaw,
       w.length,
-      concreteMat,
-      darkConcreteMat,
+      wConcrete,
+      wDark,
     );
     group.add(wall);
-    // Approximate elongated barrier with 2 overlapping circle colliders for smooth sliding
+    // Approximate elongated barrier with 2 overlapping circle colliders sharing one unified cover HP pool
     const cosY = Math.cos(w.yaw);
     const sinY = Math.sin(w.yaw);
     const offset = w.length * 0.27;
     obstacles.push(
-      { x: w.x - cosY * offset, z: w.z + sinY * offset, radius: 2.3, height: 2.35 },
-      { x: w.x + cosY * offset, z: w.z - sinY * offset, radius: 2.3, height: 2.35 },
+      {
+        x: w.x - cosY * offset,
+        z: w.z + sinY * offset,
+        radius: 2.3,
+        height: 2.35,
+        id,
+        kind: 'wall' as CoverKind,
+        hp: maxHp,
+        maxHp,
+        destroyed: false,
+      },
+      {
+        x: w.x + cosY * offset,
+        z: w.z - sinY * offset,
+        radius: 2.3,
+        height: 2.35,
+        id,
+        kind: 'wall' as CoverKind,
+        hp: maxHp,
+        maxHp,
+        destroyed: false,
+      },
     );
+    coverVisuals.set(id, {
+      type: 'group',
+      id,
+      kind: 'wall',
+      group: wall,
+      baseX: wall.position.x,
+      baseY: wall.position.y,
+      baseZ: wall.position.z,
+      concreteMat: wConcrete,
+      darkConcreteMat: wDark,
+      baseConcreteColor: wConcrete.color.clone(),
+      baseDarkColor: wDark.color.clone(),
+      damageRatio: 0,
+      shakeTimer: 0,
+      collapsing: false,
+      collapseProgress: 0,
+      collapseDuration: 0.5,
+    });
   }
 
   // Optional 3D Hold Position Zone perimeter ring + corner relay pylons
@@ -630,11 +758,39 @@ export function buildBattlefieldEnvironment(
     dummy.scale.set(sx, sy, sz);
     dummy.updateMatrix();
 
+    const baseRockColor = rockPalette[placedRocks % rockPalette.length];
     rocksMesh.setMatrixAt(placedRocks, dummy.matrix);
-    rocksMesh.setColorAt(placedRocks, rockPalette[placedRocks % rockPalette.length]);
+    rocksMesh.setColorAt(placedRocks, baseRockColor);
 
     if (isBoulder) {
-      obstacles.push({ x: rx, z: rz, radius: Math.max(sx, sz) * 0.95, height: sy * 1.25 });
+      const rockId = `rock-${placedRocks}`;
+      const maxHp = COVER_HP_BY_KIND.rock;
+      obstacles.push({
+        x: rx,
+        z: rz,
+        radius: Math.max(sx, sz) * 0.95,
+        height: sy * 1.25,
+        id: rockId,
+        kind: 'rock',
+        hp: maxHp,
+        maxHp,
+        destroyed: false,
+      });
+      coverVisuals.set(rockId, {
+        type: 'rock',
+        id: rockId,
+        kind: 'rock',
+        instanceIndex: placedRocks,
+        basePos: dummy.position.clone(),
+        baseRot: dummy.rotation.clone(),
+        baseScale: dummy.scale.clone(),
+        baseColor: baseRockColor.clone(),
+        damageRatio: 0,
+        shakeTimer: 0,
+        collapsing: false,
+        collapseProgress: 0,
+        collapseDuration: 0.46,
+      });
     }
     placedRocks++;
   }
@@ -706,10 +862,177 @@ export function buildBattlefieldEnvironment(
   scrubMesh.computeBoundingSphere();
   group.add(scrubMesh);
 
+  const applyRockMatrix = (
+    entry: RockCoverVisual,
+    scaleMultY: number,
+    scaleMultXZ: number,
+    offsetX: number,
+    offsetY: number,
+    offsetZ: number,
+  ) => {
+    _tmpCoverDummy.position.set(
+      entry.basePos.x + offsetX,
+      entry.basePos.y + offsetY,
+      entry.basePos.z + offsetZ,
+    );
+    _tmpCoverDummy.rotation.copy(entry.baseRot);
+    _tmpCoverDummy.scale.set(
+      entry.baseScale.x * scaleMultXZ,
+      entry.baseScale.y * scaleMultY,
+      entry.baseScale.z * scaleMultXZ,
+    );
+    _tmpCoverDummy.updateMatrix();
+    rocksMesh.setMatrixAt(entry.instanceIndex, _tmpCoverDummy.matrix);
+  };
+
+  const onCoverImpact = (
+    coverId: string,
+    hp: number,
+    maxHp: number,
+    destroyed: boolean,
+  ) => {
+    const entry = coverVisuals.get(coverId);
+    if (!entry) return;
+    entry.damageRatio = maxHp > 0 ? THREE.MathUtils.clamp(1 - hp / maxHp, 0, 1) : 1;
+    entry.shakeTimer = destroyed ? 0 : 0.18;
+    if (destroyed && !entry.collapsing) {
+      entry.collapsing = true;
+      entry.collapseProgress = 0;
+    }
+
+    if (entry.type === 'group') {
+      entry.concreteMat.color
+        .copy(entry.baseConcreteColor)
+        .lerp(scorchedConcrete, entry.damageRatio * 0.72);
+      entry.darkConcreteMat.color
+        .copy(entry.baseDarkColor)
+        .lerp(scorchedDark, entry.damageRatio * 0.65);
+    } else {
+      _tmpCoverColor.copy(entry.baseColor).lerp(scorchedRock, entry.damageRatio * 0.78);
+      rocksMesh.setColorAt(entry.instanceIndex, _tmpCoverColor);
+      if (rocksMesh.instanceColor) rocksMesh.instanceColor.needsUpdate = true;
+    }
+    activeCoverAnims.add(coverId);
+  };
+
+  const updateCover = (dt: number) => {
+    if (activeCoverAnims.size === 0) return;
+    let rockMatrixDirty = false;
+    const finished: string[] = [];
+
+    for (const id of activeCoverAnims) {
+      const entry = coverVisuals.get(id);
+      if (!entry) {
+        finished.push(id);
+        continue;
+      }
+      if (entry.collapsing) {
+        entry.collapseProgress = Math.min(
+          1,
+          entry.collapseProgress + dt / entry.collapseDuration,
+        );
+        const t = entry.collapseProgress;
+        const ease = t * t;
+        const scaleY = Math.max(0.001, 1 - ease * 0.99);
+        const scaleXZ = Math.max(0.001, 1 - ease * 0.45);
+        const sinkY = -ease * (entry.kind === 'bunker' ? 2.1 : 1.55);
+
+        if (entry.type === 'group') {
+          if (t >= 1) {
+            entry.group.visible = false;
+            finished.push(id);
+          } else {
+            entry.group.position.set(entry.baseX, entry.baseY + sinkY, entry.baseZ);
+            entry.group.scale.set(scaleXZ, scaleY, scaleXZ);
+          }
+        } else {
+          if (t >= 1) {
+            applyRockMatrix(entry, 0, 0, 0, -4, 0);
+            finished.push(id);
+          } else {
+            applyRockMatrix(entry, scaleY, scaleXZ, 0, sinkY, 0);
+          }
+          rockMatrixDirty = true;
+        }
+      } else if (entry.shakeTimer > 0) {
+        entry.shakeTimer = Math.max(0, entry.shakeTimer - dt);
+        const amp = (entry.shakeTimer / 0.18) * 0.16;
+        const ox = Math.sin(entry.shakeTimer * 95) * amp;
+        const oz = Math.cos(entry.shakeTimer * 82) * amp;
+        const slightSink = -entry.damageRatio * 0.12;
+        if (entry.type === 'group') {
+          entry.group.position.set(
+            entry.baseX + ox,
+            entry.baseY + slightSink,
+            entry.baseZ + oz,
+          );
+        } else {
+          applyRockMatrix(
+            entry,
+            1 - entry.damageRatio * 0.08,
+            1,
+            ox,
+            slightSink,
+            oz,
+          );
+          rockMatrixDirty = true;
+        }
+        if (entry.shakeTimer === 0) {
+          finished.push(id);
+        }
+      } else {
+        finished.push(id);
+      }
+    }
+
+    if (rockMatrixDirty) {
+      rocksMesh.instanceMatrix.needsUpdate = true;
+    }
+    for (const id of finished) {
+      activeCoverAnims.delete(id);
+    }
+  };
+
+  const resetCover = () => {
+    activeCoverAnims.clear();
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i];
+      if (obs.maxHp !== undefined) {
+        obs.hp = obs.maxHp;
+        obs.destroyed = false;
+      }
+    }
+    let rockDirty = false;
+    for (const entry of coverVisuals.values()) {
+      entry.damageRatio = 0;
+      entry.shakeTimer = 0;
+      entry.collapsing = false;
+      entry.collapseProgress = 0;
+      if (entry.type === 'group') {
+        entry.group.visible = true;
+        entry.group.position.set(entry.baseX, entry.baseY, entry.baseZ);
+        entry.group.scale.set(1, 1, 1);
+        entry.concreteMat.color.copy(entry.baseConcreteColor);
+        entry.darkConcreteMat.color.copy(entry.baseDarkColor);
+      } else {
+        applyRockMatrix(entry, 1, 1, 0, 0, 0);
+        rocksMesh.setColorAt(entry.instanceIndex, entry.baseColor);
+        rockDirty = true;
+      }
+    }
+    if (rockDirty) {
+      rocksMesh.instanceMatrix.needsUpdate = true;
+      if (rocksMesh.instanceColor) rocksMesh.instanceColor.needsUpdate = true;
+    }
+  };
+
   return {
     group,
     obstacles,
     updateHoldZone,
+    onCoverImpact,
+    updateCover,
+    resetCover,
     dispose: () => {
       for (const d of disposables) d.dispose();
     },

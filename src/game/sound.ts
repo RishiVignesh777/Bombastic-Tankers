@@ -325,6 +325,41 @@ class TankSoundEngine {
     noise.start(now);
     noise.stop(now + 0.6);
   }
+
+  public playCoverHit(destroyed: boolean): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(destroyed ? 920 : 1280, now);
+    filter.frequency.exponentialRampToValueAtTime(destroyed ? 110 : 280, now + (destroyed ? 0.58 : 0.18));
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(destroyed ? 0.28 : 0.14, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + (destroyed ? 0.62 : 0.2));
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + (destroyed ? 0.64 : 0.22));
+
+    if (destroyed) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(92, now);
+      osc.frequency.exponentialRampToValueAtTime(28, now + 0.44);
+      g.gain.setValueAtTime(0.24, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.48);
+    }
+  }
 }
 
 export const tankSound = new TankSoundEngine();

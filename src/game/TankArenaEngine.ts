@@ -22,6 +22,7 @@ import {
   BALLISTICS_PARAMS,
   CameraMode,
   ChaseCameraState,
+  CoverKind,
   EnemyTankState,
   EnemyUnitType,
   ObstacleCollider,
@@ -140,6 +141,11 @@ export interface HudTelemetry {
   zoneRemaining: [number, number, number];
   zoneTotals: [number, number, number];
   radarRange: number;
+  coverCalloutVisible: boolean;
+  coverCalloutKind: CoverKind | null;
+  coverCalloutHp: number;
+  coverCalloutMaxHp: number;
+  coverCalloutDestroyed: boolean;
 }
 
 export interface RadarSmokeBlip {
@@ -369,6 +375,12 @@ export class TankArenaEngine {
   private lastPlayerHitSig = '';
   private lastOutcomeSig = '';
   private lastEnemySig = '';
+  private coverCalloutTimer = 0;
+  private coverCalloutKind: CoverKind | null = null;
+  private coverCalloutHp = 0;
+  private coverCalloutMaxHp = 0;
+  private coverCalloutDestroyed = false;
+  private lastCoverCalloutSig = '';
 
   private readonly onResizeBound: () => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
@@ -869,6 +881,12 @@ export class TankArenaEngine {
       this.allyRigs[i].syncFromState(this.allyTanks[i]);
     }
     this.objectiveState = createInitialObjectiveState(this.currentMission);
+    this.env.resetCover();
+    this.coverCalloutTimer = 0;
+    this.coverCalloutKind = null;
+    this.coverCalloutHp = 0;
+    this.coverCalloutMaxHp = 0;
+    this.coverCalloutDestroyed = false;
     this.syncPlayerDrivingObstacles();
     this.cameraMode = 'chase';
     this.chaseAimActive = false;
@@ -1298,6 +1316,8 @@ export class TankArenaEngine {
     const playerHitVisible = this.tankState.hitCalloutTimer > 0;
     const playerHitFlash = this.tankState.hitFlashTimer > 0;
     const playerHitSig = `${this.tankState.lastHitArc ?? ''}:${this.tankState.lastHitDamage}:${this.playerHitIsSplash ? 1 : 0}:${playerHitVisible ? 1 : 0}:${playerHitFlash ? 1 : 0}`;
+    const coverCalloutVisible = this.coverCalloutTimer > 0 && this.coverCalloutKind !== null;
+    const coverCalloutSig = `${coverCalloutVisible ? 1 : 0}:${this.coverCalloutKind ?? ''}:${this.coverCalloutHp}:${this.coverCalloutMaxHp}:${this.coverCalloutDestroyed ? 1 : 0}`;
     const outcomeSig = `${this.gameOutcome ?? ''}:${Math.floor(this.elapsedSec)}`;
     const holdTenths = Math.floor(this.objectiveState.holdElapsedSec * 10);
     const objectiveSig = `${this.currentMission.id}:${holdTenths}:${this.objectiveState.playerInZone ? 1 : 0}:${this.objectiveState.hvtHp}:${this.objectiveState.hvtDestroyed ? 1 : 0}:${this.objectiveState.completed ? 1 : 0}`;
@@ -1341,6 +1361,7 @@ export class TankArenaEngine {
       playerHp !== this.lastHudPlayerHp ||
       objectiveSig !== this.lastHudObjectiveSig ||
       playerHitSig !== this.lastPlayerHitSig ||
+      coverCalloutSig !== this.lastCoverCalloutSig ||
       outcomeSig !== this.lastOutcomeSig ||
       enemySig !== this.lastEnemySig
     ) {
@@ -1358,6 +1379,7 @@ export class TankArenaEngine {
       this.lastHudPlayerHp = playerHp;
       this.lastHudObjectiveSig = objectiveSig;
       this.lastPlayerHitSig = playerHitSig;
+      this.lastCoverCalloutSig = coverCalloutSig;
       this.lastOutcomeSig = outcomeSig;
       this.lastEnemySig = enemySig;
 
@@ -1441,6 +1463,11 @@ export class TankArenaEngine {
         zoneRemaining,
         zoneTotals,
         radarRange: this.currentMission.radarRange ?? RADAR_PARAMS.maxRange,
+        coverCalloutVisible,
+        coverCalloutKind: this.coverCalloutKind,
+        coverCalloutHp: this.coverCalloutHp,
+        coverCalloutMaxHp: this.coverCalloutMaxHp,
+        coverCalloutDestroyed: this.coverCalloutDestroyed,
       });
     }
   }
@@ -1728,6 +1755,34 @@ export class TankArenaEngine {
                 tankSound.playTargetDestroy();
                 this.hitstopTimer = 0.05;
               }
+            } else if (impact.hitType === 'obstacle' && impact.coverId) {
+              this.env.onCoverImpact(
+                impact.coverId,
+                impact.coverHp ?? 0,
+                impact.coverMaxHp ?? 0,
+                Boolean(impact.coverDestroyed),
+              );
+              const distToPlayer = Math.hypot(
+                impact.x - this.tankState.x,
+                impact.z - this.tankState.z,
+              );
+              if (impact.coverDestroyed) {
+                this.effectsPool.spawnDestroyBurst(impact.x, impact.y, impact.z);
+                if (distToPlayer < 95) {
+                  tankSound.playCoverHit(true);
+                  this.cameraTrauma = Math.min(1.0, this.cameraTrauma + 0.24);
+                }
+              } else if (!impact.isSplash && distToPlayer < 75) {
+                tankSound.playCoverHit(false);
+              }
+              if (distToPlayer < 85 && impact.coverKind) {
+                combatStateChanged = true;
+                this.coverCalloutKind = impact.coverKind;
+                this.coverCalloutHp = impact.coverHp ?? 0;
+                this.coverCalloutMaxHp = impact.coverMaxHp ?? 0;
+                this.coverCalloutDestroyed = Boolean(impact.coverDestroyed);
+                this.coverCalloutTimer = impact.coverDestroyed ? 2.1 : 1.75;
+              }
             }
           }
         }
@@ -1739,6 +1794,10 @@ export class TankArenaEngine {
         if (this.tankState.hitCalloutTimer > 0) {
           this.tankState.hitCalloutTimer = Math.max(0, this.tankState.hitCalloutTimer - frameDt);
         }
+        if (this.coverCalloutTimer > 0) {
+          this.coverCalloutTimer = Math.max(0, this.coverCalloutTimer - frameDt);
+        }
+        this.env.updateCover(frameDt);
 
         // Update enemy hit flashes, recoil, muzzle flash, callout decay & KO animation
         for (let i = 0; i < this.enemyTanks.length; i++) {

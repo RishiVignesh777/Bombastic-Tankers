@@ -5,11 +5,24 @@ export interface TankControlInput {
   steer: number; // -1 (turn right / D) .. 0 .. +1 (turn left / A)
 }
 
+export type CoverKind = 'bunker' | 'wall' | 'rock';
+
+export const COVER_HP_BY_KIND: Record<CoverKind, number> = {
+  rock: 80,
+  wall: 120,
+  bunker: 160,
+};
+
 export interface ObstacleCollider {
   x: number;
   z: number;
   radius: number;
   height?: number;
+  id?: string;
+  kind?: CoverKind;
+  hp?: number;
+  maxHp?: number;
+  destroyed?: boolean;
 }
 
 export type CameraMode = 'chase' | 'gunner';
@@ -143,6 +156,11 @@ export interface ShellImpact {
   hitArc?: ArmorArc;
   damage?: number;
   justDestroyed?: boolean;
+  coverId?: string;
+  coverKind?: CoverKind;
+  coverHp?: number;
+  coverMaxHp?: number;
+  coverDestroyed?: boolean;
 }
 
 export interface ArmoredEntity {
@@ -821,6 +839,7 @@ export function stepTankPhysics(
   // 4. Resolve obstacle collisions (circle push-out + velocity slide)
   for (let i = 0; i < obstacles.length; i++) {
     const obs = obstacles[i];
+    if (obs.destroyed) continue;
     const dx = state.x - obs.x;
     const dz = state.z - obs.z;
     const minDist = TANK_PARAMS.collisionRadius + obs.radius;
@@ -1263,7 +1282,7 @@ export function hasLineOfSight(
   // 1. Check solid vertical obstacles (bunkers, walls, boulders tall enough to block turret sight)
   for (let i = 0; i < obstacles.length; i++) {
     const obs = obstacles[i];
-    if ((obs.height ?? 2.6) < 1.35) continue;
+    if (obs.destroyed || (obs.height ?? 2.6) < 1.35) continue;
     const t = clamp(((obs.x - fromX) * dx + (obs.z - fromZ) * dz) / lenSq, 0, 1);
     if (t <= 0.02 || t >= 0.98) continue;
     const closestX = fromX + dx * t;
@@ -1308,7 +1327,7 @@ export function hasBlastLineOfSight(
 
   for (let i = 0; i < obstacles.length; i++) {
     const obs = obstacles[i];
-    if ((obs.height ?? 2.6) < 1.35) continue;
+    if (obs.destroyed || (obs.height ?? 2.6) < 1.35) continue;
     const t = clamp(((obs.x - fromX) * dx + (obs.z - fromZ) * dz) / lenSq, 0, 1);
     if (t <= 0.02 || t >= 0.98) continue;
     const closestX = fromX + dx * t;
@@ -1943,6 +1962,121 @@ function intersectSegmentTankOBB(
   return { hit: true, x: hitX, y: hitY, z: hitZ, arc };
 }
 
+export interface CoverDamageResult {
+  damaged: boolean;
+  justDestroyed: boolean;
+  coverId?: string;
+  coverKind?: CoverKind;
+  hp: number;
+  maxHp: number;
+}
+
+/**
+ * Applies damage to a destructible cover obstacle. If the collider shares an `id`
+ * with sibling colliders (such as a multi-circle concrete wall), HP and destroyed
+ * state update in lockstep across the whole cover object.
+ */
+export function damageObstacle(
+  obstacles: ObstacleCollider[],
+  index: number,
+  rawDamage: number,
+): CoverDamageResult {
+  const obs = obstacles[index];
+  if (!obs || obs.destroyed || obs.maxHp === undefined || obs.maxHp <= 0) {
+    return {
+      damaged: false,
+      justDestroyed: false,
+      hp: obs?.hp ?? 0,
+      maxHp: obs?.maxHp ?? 0,
+    };
+  }
+  const damage = Math.max(0, Math.round(rawDamage));
+  if (damage <= 0) {
+    return {
+      damaged: false,
+      justDestroyed: false,
+      coverId: obs.id,
+      coverKind: obs.kind,
+      hp: obs.hp ?? obs.maxHp,
+      maxHp: obs.maxHp,
+    };
+  }
+  const prevHp = obs.hp ?? obs.maxHp;
+  const nextHp = Math.max(0, prevHp - damage);
+  const justDestroyed = prevHp > 0 && nextHp === 0;
+
+  if (obs.id) {
+    for (let i = 0; i < obstacles.length; i++) {
+      const sibling = obstacles[i];
+      if (sibling.id === obs.id) {
+        sibling.hp = nextHp;
+        if (justDestroyed) sibling.destroyed = true;
+      }
+    }
+  } else {
+    obs.hp = nextHp;
+    if (justDestroyed) obs.destroyed = true;
+  }
+
+  return {
+    damaged: true,
+    justDestroyed,
+    coverId: obs.id,
+    coverKind: obs.kind,
+    hp: nextHp,
+    maxHp: obs.maxHp,
+  };
+}
+
+function applyArtillerySplashToCover(
+  s: ShellState,
+  impactX: number,
+  impactY: number,
+  impactZ: number,
+  obstacles: ObstacleCollider[],
+  getHeight: (x: number, z: number) => number,
+  outImpacts: ShellImpact[],
+  excludeCoverId?: string,
+): void {
+  if (s.shellKind !== 'artillery' || s.splashRadius <= 0 || s.splashMaxDamage <= 0) {
+    return;
+  }
+  const hitIds = new Set<string>();
+  if (excludeCoverId) hitIds.add(excludeCoverId);
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i];
+    if (obs.destroyed || obs.maxHp === undefined || obs.maxHp <= 0) continue;
+    if (obs.id && hitIds.has(obs.id)) continue;
+
+    const dist = Math.max(0, Math.hypot(obs.x - impactX, obs.z - impactZ) - obs.radius);
+    if (dist > s.splashRadius) continue;
+    const baseY = getHeight(obs.x, obs.z);
+    if (Math.abs(baseY - impactY) > 5.0) continue;
+
+    const falloff = 1 - dist / s.splashRadius;
+    const dmg = Math.max(10, Math.round(s.splashMaxDamage * 0.9 * falloff));
+    const res = damageObstacle(obstacles, i, dmg);
+    if (res.damaged) {
+      if (obs.id) hitIds.add(obs.id);
+      outImpacts.push({
+        x: obs.x,
+        y: baseY + (obs.height ?? 2.2) * 0.55,
+        z: obs.z,
+        hitType: 'obstacle',
+        shellKind: 'artillery',
+        isSplash: true,
+        damage: dmg,
+        coverId: res.coverId,
+        coverKind: res.coverKind,
+        coverHp: res.hp,
+        coverMaxHp: res.maxHp,
+        coverDestroyed: res.justDestroyed,
+      });
+    }
+  }
+}
+
 function applyArtillerySplashIfExposed(
   s: ShellState,
   impactX: number,
@@ -2011,7 +2145,7 @@ function applyArtillerySplashIfExposed(
  */
 export function stepShells(
   pool: ShellState[],
-  obstacles: readonly ObstacleCollider[],
+  obstacles: ObstacleCollider[],
   getHeight: (x: number, z: number) => number,
   rawDt: number,
   outImpacts: ShellImpact[] = [],
@@ -2204,6 +2338,7 @@ export function stepShells(
       let hitObstacle = false;
       for (let k = 0; k < obstacles.length; k++) {
         const obs = obstacles[k];
+        if (obs.destroyed) continue;
         const dx = s.x - obs.x;
         const dz = s.z - obs.z;
         if (dx * dx + dz * dz <= obs.radius * obs.radius) {
@@ -2211,12 +2346,23 @@ export function stepShells(
           const topY = baseY + (obs.height ?? 2.6);
           if (s.y <= topY && s.y >= baseY - 1.0) {
             s.active = false;
+            const coverDmg =
+              s.shellKind === 'artillery'
+                ? Math.max(baseDamage, Math.round(s.splashMaxDamage * 0.95))
+                : baseDamage;
+            const dmgRes = damageObstacle(obstacles, k, coverDmg);
             outImpacts.push({
               x: s.x,
               y: s.y,
               z: s.z,
               hitType: 'obstacle',
               shellKind: s.shellKind,
+              damage: dmgRes.damaged ? coverDmg : 0,
+              coverId: dmgRes.coverId,
+              coverKind: dmgRes.coverKind,
+              coverHp: dmgRes.hp,
+              coverMaxHp: dmgRes.maxHp,
+              coverDestroyed: dmgRes.justDestroyed,
             });
             applyArtillerySplashIfExposed(
               s,
@@ -2227,6 +2373,16 @@ export function stepShells(
               getHeight,
               outImpacts,
               player,
+            );
+            applyArtillerySplashToCover(
+              s,
+              s.x,
+              s.y,
+              s.z,
+              obstacles,
+              getHeight,
+              outImpacts,
+              dmgRes.coverId,
             );
             hitObstacle = true;
             break;
@@ -2255,6 +2411,15 @@ export function stepShells(
           getHeight,
           outImpacts,
           player,
+        );
+        applyArtillerySplashToCover(
+          s,
+          s.x,
+          groundY,
+          s.z,
+          obstacles,
+          getHeight,
+          outImpacts,
         );
         break;
       }
