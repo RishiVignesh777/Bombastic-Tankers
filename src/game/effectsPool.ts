@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { ShellImpact, ShellState } from './physics';
 
-const MAX_SHELLS = 16;
-const IMPACT_POOL_SIZE = 80;
-const BLAST_POOL_SIZE = 56;
-const ARTY_RING_POOL_SIZE = 4;
+const MAX_SHELLS = 44;
+const IMPACT_POOL_SIZE = 128;
+const BLAST_POOL_SIZE = 96;
+const ARTY_RING_POOL_SIZE = 8;
 
 interface ImpactParticle {
   active: boolean;

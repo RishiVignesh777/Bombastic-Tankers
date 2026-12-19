@@ -5,6 +5,9 @@ import {
   TERRAIN_SIZE,
   craterMaskAt,
   getActiveCraters,
+  getActivePlayableRadius,
+  getActiveTerrainSegments,
+  getActiveTerrainSize,
   groundHeightAt,
 } from './terrain';
 import { ENEMY_SPAWNS, ObstacleCollider } from './physics';
@@ -100,11 +103,14 @@ function buildTerrainMesh(
   mesh: THREE.Mesh;
   disposables: Array<{ dispose: () => void }>;
 } {
+  const terrainSize = mission?.terrainSize ?? getActiveTerrainSize() ?? TERRAIN_SIZE;
+  const terrainSegments = mission?.terrainSegments ?? getActiveTerrainSegments() ?? TERRAIN_SEGMENTS;
+  const playableRadius = mission?.playableRadius ?? getActivePlayableRadius() ?? ARENA_PLAYABLE_RADIUS;
   const geo = new THREE.PlaneGeometry(
-    TERRAIN_SIZE,
-    TERRAIN_SIZE,
-    TERRAIN_SEGMENTS,
-    TERRAIN_SEGMENTS,
+    terrainSize,
+    terrainSize,
+    terrainSegments,
+    terrainSegments,
   );
   geo.rotateX(-Math.PI / 2);
 
@@ -145,8 +151,8 @@ function buildTerrainMesh(
     }
 
     // Outer perimeter cliffs shift toward weathered gray-ochre rock
-    if (radial > ARENA_PLAYABLE_RADIUS) {
-      const rimT = THREE.MathUtils.clamp((radial - ARENA_PLAYABLE_RADIUS) / 36, 0, 1);
+    if (radial > playableRadius) {
+      const rimT = THREE.MathUtils.clamp((radial - playableRadius) / 36, 0, 1);
       tmpColor.lerp(rimCliff, rimT * (0.55 + detailNoise * 0.25));
     }
 
@@ -555,16 +561,21 @@ export function buildBattlefieldEnvironment(
     mission?.palette.rockPalette ?? ['#8c7a62', '#736b5c', '#9d8a6b', '#646158']
   ).map((hex) => new THREE.Color(hex));
 
-  const spawnsToAvoid = mission?.enemies ?? ENEMY_SPAWNS;
+  const playableRadius = mission?.playableRadius ?? getActivePlayableRadius() ?? ARENA_PLAYABLE_RADIUS;
+  const spawnsToAvoid = [
+    ...(mission?.enemies ?? ENEMY_SPAWNS),
+    ...(mission?.allies ?? []),
+  ];
   const playerSpawn = mission?.playerSpawn ?? { x: 0, z: 0 };
   const cratersToAvoid = getActiveCraters();
 
   let placedRocks = 0;
   let attempts = 0;
-  while (placedRocks < rockCount && attempts < 1400) {
+  const maxAttempts = rockCount * 12;
+  while (placedRocks < rockCount && attempts < maxAttempts) {
     attempts++;
     const angle = rand() * Math.PI * 2;
-    const radius = 15 + Math.pow(rand(), 0.72) * (ARENA_PLAYABLE_RADIUS - 12);
+    const radius = 15 + Math.pow(rand(), 0.72) * (playableRadius - 12);
     const rx = Math.cos(angle) * radius;
     const rz = Math.sin(angle) * radius;
 
@@ -607,7 +618,7 @@ export function buildBattlefieldEnvironment(
     if (blocked) continue;
 
     // Mix of medium drive-around boulders and smaller scattered stones
-    const isBoulder = placedRocks < 34;
+    const isBoulder = placedRocks < Math.round(rockCount * 0.28);
     const scaleBase = isBoulder ? 1.55 + rand() * 1.45 : 0.45 + rand() * 0.72;
     const sx = scaleBase * (0.85 + rand() * 0.3);
     const sy = scaleBase * (0.62 + rand() * 0.32);
@@ -659,7 +670,7 @@ export function buildBattlefieldEnvironment(
   let placedScrub = 0;
   for (let i = 0; i < scrubCount; i++) {
     const angle = rand() * Math.PI * 2;
-    const radius = 12 + Math.pow(rand(), 0.78) * (ARENA_PLAYABLE_RADIUS - 6);
+    const radius = 12 + Math.pow(rand(), 0.78) * (playableRadius - 6);
     const sx = Math.cos(angle) * radius;
     const sz = Math.sin(angle) * radius;
 

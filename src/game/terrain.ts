@@ -42,21 +42,42 @@ let activeCraters: readonly CraterSpec[] = CRATERS;
 let activeRidgelines: readonly RidgeSpec[] = RIDGELINES;
 let activeSpawnX = 0;
 let activeSpawnZ = 0;
+let activePlayableRadius = ARENA_PLAYABLE_RADIUS;
+let activeTerrainSize = TERRAIN_SIZE;
+let activeTerrainSegments = TERRAIN_SEGMENTS;
 
 export function setActiveTerrainConfig(
   craters: readonly CraterSpec[] = CRATERS,
   ridgelines: readonly RidgeSpec[] = RIDGELINES,
   spawnX = 0,
   spawnZ = 0,
+  playableRadius = ARENA_PLAYABLE_RADIUS,
+  terrainSize = TERRAIN_SIZE,
+  terrainSegments = TERRAIN_SEGMENTS,
 ): void {
   activeCraters = craters;
   activeRidgelines = ridgelines;
   activeSpawnX = spawnX;
   activeSpawnZ = spawnZ;
+  activePlayableRadius = playableRadius;
+  activeTerrainSize = terrainSize;
+  activeTerrainSegments = terrainSegments;
 }
 
 export function getActiveCraters(): readonly CraterSpec[] {
   return activeCraters;
+}
+
+export function getActivePlayableRadius(): number {
+  return activePlayableRadius;
+}
+
+export function getActiveTerrainSize(): number {
+  return activeTerrainSize;
+}
+
+export function getActiveTerrainSegments(): number {
+  return activeTerrainSegments;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -131,13 +152,13 @@ export function groundHeightAt(x: number, z: number): number {
 
   // Natural perimeter rim hills beyond playable arena radius
   const radial = Math.hypot(x, z);
-  if (radial > ARENA_PLAYABLE_RADIUS) {
-    const rimT = smoothstep(ARENA_PLAYABLE_RADIUS, ARENA_PLAYABLE_RADIUS + 46, radial);
+  if (radial > activePlayableRadius) {
+    const rimT = smoothstep(activePlayableRadius, activePlayableRadius + 46, radial);
     const cliffNoise =
       1.0 +
       0.28 * Math.sin(Math.atan2(z, x) * 7.0 + radial * 0.04) +
       0.16 * Math.cos(Math.atan2(z, x) * 13.0 - 0.8);
-    h += rimT * rimT * 18.5 * cliffNoise;
+    h += rimT * rimT * 20.5 * cliffNoise;
   }
 
   return h;

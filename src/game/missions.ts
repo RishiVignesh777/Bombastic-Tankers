@@ -1,6 +1,6 @@
 import { CraterSpec, RidgeSpec, CRATERS, RIDGELINES } from './terrain';
 
-export type MissionId = 1 | 2 | 3 | 4;
+export type MissionId = 1 | 2 | 3 | 4 | 5;
 
 export type MissionObjectiveType = 'destroy_all' | 'hold_position' | 'eliminate_hvt';
 
@@ -18,6 +18,24 @@ export interface MissionEnemySpawn {
   maxHp?: number;
   shellDamage?: number;
   isHvt?: boolean;
+  detectionRange?: number;
+  reloadDuration?: number;
+  zone?: 1 | 2 | 3;
+}
+
+export interface MissionAllySpawn {
+  id: string;
+  label: string;
+  x: number;
+  z: number;
+  yaw: number;
+  followOffsetX: number;
+  followOffsetZ: number;
+  maxHp?: number;
+  shellDamage?: number;
+  detectionRange?: number;
+  reloadDuration?: number;
+  initialReload?: number;
 }
 
 export interface MissionBunkerSpec {
@@ -77,8 +95,14 @@ export interface MissionSpec {
   scrubCount: number;
   palette: MissionPalette;
   enemies: readonly MissionEnemySpawn[];
+  allies?: readonly MissionAllySpawn[];
   holdZone?: MissionHoldZone;
   hvtEnemyId?: string;
+  isGrandBattle?: boolean;
+  playableRadius?: number;
+  terrainSize?: number;
+  terrainSegments?: number;
+  radarRange?: number;
 }
 
 export interface CampaignProgress {
@@ -578,7 +602,402 @@ export const CAMPAIGN_MISSIONS: readonly MissionSpec[] = [
   },
 ];
 
+export const GRAND_BATTLE_MISSION: MissionSpec = {
+  id: 5,
+  code: 'GB-01',
+  name: 'Grand Assault',
+  sectorName: 'Great Basin',
+  objectiveType: 'destroy_all',
+  objectiveLabel: 'Large-Scale Battle',
+  objectiveLine: 'Advance with your 3 allied tanks and clear 14 hostiles across three defensive zones.',
+  briefingDetail:
+    'An expanded 390m theater held by three spaced defensive waves: Southern Outpost (4 tanks), Central Trench (4 tanks + artillery), and Northern Citadel (4 defenders incl. command tank + artillery). Detection and reload pacing are tuned for sustained armored pushes.',
+  isGrandBattle: true,
+  playableRadius: 195,
+  terrainSize: 540,
+  terrainSegments: 164,
+  radarRange: 130,
+  playerSpawn: { x: 0, z: 142, yaw: 0 },
+  craters: [
+    { x: -18, z: 108, radius: 8.5, depth: 1.7, rimHeight: 0.48 },
+    { x: 32, z: 96, radius: 9.2, depth: 1.9, rimHeight: 0.52 },
+    { x: -46, z: 46, radius: 10.0, depth: 2.0, rimHeight: 0.55 },
+    { x: 22, z: 32, radius: 11.2, depth: 2.1, rimHeight: 0.58 },
+    { x: -12, z: 4, radius: 9.5, depth: 1.85, rimHeight: 0.5 },
+    { x: 54, z: -22, radius: 10.5, depth: 2.0, rimHeight: 0.55 },
+    { x: -62, z: -56, radius: 9.0, depth: 1.8, rimHeight: 0.5 },
+    { x: 8, z: -68, radius: 12.0, depth: 2.25, rimHeight: 0.62 },
+    { x: -24, z: -98, radius: 8.6, depth: 1.75, rimHeight: 0.48 },
+    { x: 26, z: -122, radius: 9.8, depth: 1.95, rimHeight: 0.54 },
+  ],
+  ridgelines: [
+    // Flank ridges separating Zone 1 Outpost
+    { x1: -96, z1: 92, x2: -48, z2: 72, width: 17, height: 5.2 },
+    { x1: 54, z1: 88, x2: 108, z2: 64, width: 17, height: 5.0 },
+    // Ridge shield between Zone 1 and Zone 2
+    { x1: -78, z1: 24, x2: -24, z2: 18, width: 16, height: 4.8 },
+    { x1: 30, z1: 22, x2: 90, z2: 12, width: 16, height: 4.9 },
+    // Central Trench flanking rises
+    { x1: -116, z1: -32, x2: -68, z2: -6, width: 18, height: 5.6 },
+    { x1: 68, z1: -36, x2: 118, z2: -8, width: 18, height: 5.5 },
+    // Citadel northern approach shoulders
+    { x1: -96, z1: -86, x2: -38, z2: -76, width: 17, height: 5.4 },
+    { x1: 42, z1: -78, x2: 102, z2: -94, width: 17, height: 5.6 },
+  ],
+  bunkers: [
+    // Zone 1
+    { x: -42, z: 86, yaw: 0.3, colliderR: 4.5 },
+    { x: 40, z: 88, yaw: -0.35, colliderR: 4.5 },
+    { x: 2, z: 68, yaw: 0.05, colliderR: 4.5 },
+    // Zone 2
+    { x: -52, z: -2, yaw: 0.45, colliderR: 4.5 },
+    { x: 48, z: -4, yaw: -0.45, colliderR: 4.5 },
+    { x: -6, z: -36, yaw: 0.1, colliderR: 4.5 },
+    // Zone 3
+    { x: -48, z: -102, yaw: 0.28, colliderR: 4.5 },
+    { x: 48, z: -102, yaw: -0.28, colliderR: 4.5 },
+    { x: 0, z: -138, yaw: 0, colliderR: 4.5 },
+  ],
+  walls: [
+    // Spawn & Zone 1 approach cover
+    { x: -20, z: 118, yaw: 0.15, length: 9.0 },
+    { x: 22, z: 116, yaw: -0.18, length: 9.0 },
+    { x: -16, z: 78, yaw: -0.22, length: 9.5 },
+    { x: 18, z: 76, yaw: 0.22, length: 9.5 },
+    // Zone 2 Central Trench cover
+    { x: -26, z: -14, yaw: 0.18, length: 10.5 },
+    { x: 26, z: -16, yaw: -0.18, length: 10.5 },
+    { x: 0, z: 6, yaw: 0.0, length: 11.0 },
+    // Zone 3 Citadel breastworks
+    { x: -24, z: -96, yaw: -0.15, length: 10.0 },
+    { x: 24, z: -96, yaw: 0.15, length: 10.0 },
+    { x: -22, z: -124, yaw: 0.25, length: 9.0 },
+    { x: 22, z: -124, yaw: -0.25, length: 9.0 },
+  ],
+  rockSeed: 9042,
+  rockCount: 220,
+  scrubCount: 320,
+  palette: {
+    horizonHex: '#d9c6a3',
+    fogDensity: 0.0028,
+    skyMid: '#adc2ce',
+    skyZenith: '#7194b4',
+    sandHex: '#c4a26e',
+    scrubHex: '#7f7d4f',
+    craterHex: '#635643',
+    ridgeHex: '#8a7e68',
+    cliffHex: '#6c6352',
+    concreteHex: '#858074',
+    rockPalette: ['#8b785f', '#72695b', '#9d8868', '#605b51'],
+    sunColor: '#ffefd0',
+    sunIntensity: 2.35,
+  },
+  allies: [
+    {
+      id: 'ally-1',
+      label: 'Sabre-1',
+      x: -16,
+      z: 138,
+      yaw: 0,
+      followOffsetX: -17,
+      followOffsetZ: 2,
+      maxHp: 115,
+      shellDamage: 30,
+      detectionRange: 54,
+      reloadDuration: 5.4,
+      initialReload: 1.8,
+    },
+    {
+      id: 'ally-2',
+      label: 'Sabre-2',
+      x: 16,
+      z: 138,
+      yaw: 0,
+      followOffsetX: 17,
+      followOffsetZ: 2,
+      maxHp: 115,
+      shellDamage: 30,
+      detectionRange: 54,
+      reloadDuration: 5.4,
+      initialReload: 2.3,
+    },
+    {
+      id: 'ally-3',
+      label: 'Sabre-3',
+      x: 0,
+      z: 158,
+      yaw: 0,
+      followOffsetX: 0,
+      followOffsetZ: 18,
+      maxHp: 125,
+      shellDamage: 32,
+      detectionRange: 58,
+      reloadDuration: 5.8,
+      initialReload: 2.8,
+    },
+  ],
+  enemies: [
+    // Zone 1: Southern Outpost (4 tanks)
+    {
+      id: 'gb-z1-1',
+      label: 'Outpost-1',
+      unitType: 'tank',
+      zone: 1,
+      x: -28,
+      z: 82,
+      yaw: Math.PI,
+      waypoints: [
+        { x: -28, z: 82 },
+        { x: -16, z: 74 },
+      ],
+      initialReload: 2.6,
+      maxHp: 90,
+      shellDamage: 32,
+      detectionRange: 34,
+      reloadDuration: 6.0,
+    },
+    {
+      id: 'gb-z1-2',
+      label: 'Outpost-2',
+      unitType: 'tank',
+      zone: 1,
+      x: 26,
+      z: 82,
+      yaw: Math.PI,
+      waypoints: [
+        { x: 26, z: 82 },
+        { x: 14, z: 74 },
+      ],
+      initialReload: 3.2,
+      maxHp: 90,
+      shellDamage: 32,
+      detectionRange: 34,
+      reloadDuration: 6.0,
+    },
+    {
+      id: 'gb-z1-3',
+      label: 'Outpost-3',
+      unitType: 'tank',
+      zone: 1,
+      x: -6,
+      z: 60,
+      yaw: Math.PI,
+      waypoints: [
+        { x: -6, z: 60 },
+        { x: 8, z: 64 },
+      ],
+      initialReload: 3.8,
+      maxHp: 95,
+      shellDamage: 32,
+      detectionRange: 35,
+      reloadDuration: 6.1,
+    },
+    {
+      id: 'gb-z1-4',
+      label: 'Outpost-4',
+      unitType: 'tank',
+      zone: 1,
+      x: 48,
+      z: 62,
+      yaw: Math.PI + 0.3,
+      waypoints: [
+        { x: 48, z: 62 },
+        { x: 34, z: 54 },
+      ],
+      initialReload: 4.1,
+      maxHp: 90,
+      shellDamage: 32,
+      detectionRange: 34,
+      reloadDuration: 6.2,
+    },
+
+    // Zone 2: Central Trench (4 tanks + 1 artillery = 5 units)
+    {
+      id: 'gb-z2-1',
+      label: 'Trench-1',
+      unitType: 'tank',
+      zone: 2,
+      x: -40,
+      z: -10,
+      yaw: Math.PI,
+      waypoints: [
+        { x: -40, z: -10 },
+        { x: -24, z: -18 },
+      ],
+      initialReload: 3.1,
+      maxHp: 100,
+      shellDamage: 34,
+      detectionRange: 35,
+      reloadDuration: 6.0,
+    },
+    {
+      id: 'gb-z2-2',
+      label: 'Trench-2',
+      unitType: 'tank',
+      zone: 2,
+      x: 40,
+      z: -12,
+      yaw: Math.PI,
+      waypoints: [
+        { x: 40, z: -12 },
+        { x: 24, z: -20 },
+      ],
+      initialReload: 3.6,
+      maxHp: 100,
+      shellDamage: 34,
+      detectionRange: 35,
+      reloadDuration: 6.0,
+    },
+    {
+      id: 'gb-z2-3',
+      label: 'Trench-3',
+      unitType: 'tank',
+      zone: 2,
+      x: -8,
+      z: -28,
+      yaw: Math.PI,
+      waypoints: [
+        { x: -8, z: -28 },
+        { x: 10, z: -32 },
+      ],
+      initialReload: 4.0,
+      maxHp: 100,
+      shellDamage: 34,
+      detectionRange: 35,
+      reloadDuration: 6.2,
+    },
+    {
+      id: 'gb-z2-4',
+      label: 'Trench-4',
+      unitType: 'tank',
+      zone: 2,
+      x: 16,
+      z: -4,
+      yaw: Math.PI,
+      waypoints: [
+        { x: 16, z: -4 },
+        { x: 2, z: -14 },
+      ],
+      initialReload: 2.9,
+      maxHp: 95,
+      shellDamage: 32,
+      detectionRange: 34,
+      reloadDuration: 6.0,
+    },
+    {
+      id: 'gb-z2-arty',
+      label: 'Battery-1',
+      unitType: 'artillery',
+      zone: 2,
+      x: -58,
+      z: -36,
+      yaw: Math.PI - 0.3,
+      waypoints: [
+        { x: -58, z: -36 },
+        { x: -54, z: -38 },
+      ],
+      initialReload: 5.5,
+      maxHp: 80,
+      detectionRange: 80,
+      reloadDuration: 8.6,
+    },
+
+    // Zone 3: Northern Citadel (4 tanks incl. Command + 1 artillery = 5 units)
+    {
+      id: 'gb-z3-1',
+      label: 'Citadel-1',
+      unitType: 'tank',
+      zone: 3,
+      x: -36,
+      z: -108,
+      yaw: Math.PI,
+      waypoints: [
+        { x: -36, z: -108 },
+        { x: -18, z: -112 },
+      ],
+      initialReload: 3.4,
+      maxHp: 105,
+      shellDamage: 34,
+      detectionRange: 36,
+      reloadDuration: 6.0,
+    },
+    {
+      id: 'gb-z3-2',
+      label: 'Citadel-2',
+      unitType: 'tank',
+      zone: 3,
+      x: 36,
+      z: -108,
+      yaw: Math.PI,
+      waypoints: [
+        { x: 36, z: -108 },
+        { x: 18, z: -112 },
+      ],
+      initialReload: 3.9,
+      maxHp: 105,
+      shellDamage: 34,
+      detectionRange: 36,
+      reloadDuration: 6.0,
+    },
+    {
+      id: 'gb-z3-3',
+      label: 'Overlord-1',
+      unitType: 'tank',
+      zone: 3,
+      isHvt: true,
+      x: 0,
+      z: -124,
+      yaw: Math.PI,
+      waypoints: [
+        { x: -10, z: -124 },
+        { x: 10, z: -124 },
+      ],
+      initialReload: 3.0,
+      maxHp: 150,
+      shellDamage: 38,
+      detectionRange: 40,
+      reloadDuration: 5.6,
+    },
+    {
+      id: 'gb-z3-4',
+      label: 'Citadel-4',
+      unitType: 'tank',
+      zone: 3,
+      x: -60,
+      z: -122,
+      yaw: Math.PI - 0.25,
+      waypoints: [
+        { x: -60, z: -122 },
+        { x: -42, z: -128 },
+      ],
+      initialReload: 4.3,
+      maxHp: 105,
+      shellDamage: 34,
+      detectionRange: 36,
+      reloadDuration: 6.2,
+    },
+    {
+      id: 'gb-z3-arty',
+      label: 'Battery-2',
+      unitType: 'artillery',
+      zone: 3,
+      x: 52,
+      z: -138,
+      yaw: Math.PI + 0.28,
+      waypoints: [
+        { x: 52, z: -138 },
+        { x: 48, z: -140 },
+      ],
+      initialReload: 6.2,
+      maxHp: 85,
+      detectionRange: 84,
+      reloadDuration: 8.8,
+    },
+  ],
+};
+
 export function getMissionById(id: number): MissionSpec {
+  if (id === GRAND_BATTLE_MISSION.id) return GRAND_BATTLE_MISSION;
   const found = CAMPAIGN_MISSIONS.find((m) => m.id === id);
   return found ?? CAMPAIGN_MISSIONS[0];
 }
@@ -596,6 +1015,7 @@ export function createInitialCampaignProgress(): CampaignProgress {
 }
 
 export function isMissionUnlocked(progress: CampaignProgress, missionId: MissionId): boolean {
+  if (missionId === GRAND_BATTLE_MISSION.id) return true;
   return missionId <= progress.highestUnlocked;
 }
 
@@ -603,6 +1023,7 @@ export function markMissionCompleted(
   progress: CampaignProgress,
   missionId: MissionId,
 ): CampaignProgress {
+  if (missionId === GRAND_BATTLE_MISSION.id) return progress;
   const completedSet = new Set<MissionId>(progress.completedIds);
   completedSet.add(missionId);
   const nextId = getNextMissionId(missionId);

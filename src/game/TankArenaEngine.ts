@@ -38,6 +38,7 @@ import {
   aimAnglesToWorldPoint,
   canDeploySmoke,
   computeRadarBlips,
+  createAllyTanks,
   createEnemyTanks,
   createInitialCameraState,
   createInitialReloadState,
@@ -49,6 +50,7 @@ import {
   normalizeAngle,
   spawnArtilleryShell,
   spawnShell,
+  stepAllyAI,
   stepChaseCamera,
   stepEnemyAI,
   stepGunnerCamera,
@@ -68,6 +70,8 @@ export interface EnemyHudInfo {
   id: string;
   label: string;
   unitType: EnemyUnitType;
+  faction?: 'enemy' | 'ally';
+  zone?: 1 | 2 | 3;
   isHvt: boolean;
   hp: number;
   maxHp: number;
@@ -129,6 +133,13 @@ export interface HudTelemetry {
   damageTaken: number;
   gameOutcome: GameOutcome;
   enemies: EnemyHudInfo[];
+  isGrandBattle: boolean;
+  alliesRemaining: number;
+  alliesTotal: number;
+  allies: EnemyHudInfo[];
+  zoneRemaining: [number, number, number];
+  zoneTotals: [number, number, number];
+  radarRange: number;
 }
 
 export interface RadarSmokeBlip {
@@ -151,6 +162,7 @@ export interface RadarFrameData {
   turretHeadingDeg: number;
   hullRelativeDeg: number;
   blips: readonly RadarBlip[];
+  allyBlips: readonly RadarBlip[];
   smokeBlip: RadarSmokeBlip;
   holdZoneBlip: RadarHoldZoneBlip;
 }
@@ -176,6 +188,7 @@ const _muzzleDir = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
 const _impactsScratch: ShellImpact[] = [];
 const _radarScratch: RadarBlip[] = [];
+const _allyRadarScratch: RadarBlip[] = [];
 
 function isSoftwareRenderer(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
   try {
@@ -288,6 +301,7 @@ export class TankArenaEngine {
   private env: ReturnType<typeof buildBattlefieldEnvironment>;
   private readonly tankRig: ReturnType<typeof buildPlayerTankRig>;
   private enemyRigs: EnemyTankRig[];
+  private allyRigs: EnemyTankRig[];
   private drivingObstacles: ObstacleCollider[];
   private enemyObstaclesScratch: ObstacleCollider[];
   private staticObstacleCount: number;
@@ -303,6 +317,7 @@ export class TankArenaEngine {
   private cameraMode: CameraMode = 'chase';
   private tankState: TankState;
   private enemyTanks: EnemyTankState[];
+  private allyTanks: EnemyTankState[];
   private camState: ChaseCameraState;
   private reloadState: ReloadState;
   private smokeState: SmokeScreenState;
@@ -384,6 +399,9 @@ export class TankArenaEngine {
       this.currentMission.ridgelines,
       this.currentMission.playerSpawn.x,
       this.currentMission.playerSpawn.z,
+      this.currentMission.playableRadius,
+      this.currentMission.terrainSize,
+      this.currentMission.terrainSegments,
     );
 
     this.renderer = new THREE.WebGLRenderer({
@@ -429,7 +447,7 @@ export class TankArenaEngine {
     this.skyDome = this.createSkyDome(pal.horizonHex, pal.skyMid, pal.skyZenith);
     this.scene.add(this.skyDome);
 
-    this.camera = new THREE.PerspectiveCamera(56, width / height, 0.2, 420);
+    this.camera = new THREE.PerspectiveCamera(56, width / height, 0.2, 760);
 
     const hemi = new THREE.HemisphereLight(0xb8cde0, 0x8d7654, 0.9);
     hemi.position.set(0, 60, 0);
@@ -472,8 +490,17 @@ export class TankArenaEngine {
       const rig =
         enemy.unitType === 'artillery'
           ? buildArtilleryRig(tilt)
-          : buildEnemyTankRig(tilt, Boolean(enemy.isHvt));
+          : buildEnemyTankRig(tilt, Boolean(enemy.isHvt), 'enemy');
       rig.syncFromState(enemy);
+      this.scene.add(rig.root);
+      return rig;
+    });
+
+    this.allyTanks = createAllyTanks(groundHeightAt, this.currentMission.allies ?? []);
+    this.allyRigs = this.allyTanks.map((ally, idx) => {
+      const tilt = idx % 2 === 0 ? 1 : -1;
+      const rig = buildEnemyTankRig(tilt, false, 'ally');
+      rig.syncFromState(ally);
       this.scene.add(rig.root);
       return rig;
     });
@@ -486,12 +513,18 @@ export class TankArenaEngine {
         radius: e.radius,
         height: e.height,
       })),
+      ...this.allyTanks.map((a) => ({
+        x: a.x,
+        z: a.z,
+        radius: a.radius,
+        height: a.height,
+      })),
     ];
 
-    // Pre-allocate scratch collider list for AI tanks (static obstacles + player + other enemies)
+    // Pre-allocate scratch collider list for AI tanks (static obstacles + player + all other tanks)
     this.enemyObstaclesScratch = [
       ...this.env.obstacles,
-      ...Array.from({ length: this.enemyTanks.length }, () => ({
+      ...Array.from({ length: this.enemyTanks.length + this.allyTanks.length }, () => ({
         x: 0,
         z: 0,
         radius: 2.5,
@@ -581,7 +614,7 @@ export class TankArenaEngine {
     midHex = '#b6c8d2',
     zenithHex = '#7fa0bd',
   ): THREE.Mesh {
-    const geo = new THREE.SphereGeometry(290, 24, 14);
+    const geo = new THREE.SphereGeometry(520, 24, 14);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
     const horizon = new THREE.Color(horizonHex);
@@ -591,7 +624,7 @@ export class TankArenaEngine {
 
     for (let i = 0; i < pos.count; i++) {
       const y = pos.getY(i);
-      const t = THREE.MathUtils.clamp(y / 290, 0, 1);
+      const t = THREE.MathUtils.clamp(y / 520, 0, 1);
       if (t < 0.25) {
         c.copy(horizon).lerp(midSky, t / 0.25);
       } else {
@@ -615,17 +648,26 @@ export class TankArenaEngine {
   }
 
   private syncPlayerDrivingObstacles(): void {
+    let cursor = this.staticObstacleCount;
     for (let i = 0; i < this.enemyTanks.length; i++) {
       const e = this.enemyTanks[i];
-      const slot = this.drivingObstacles[this.staticObstacleCount + i];
+      const slot = this.drivingObstacles[cursor++];
       slot.x = e.x;
       slot.z = e.z;
       slot.radius = e.radius;
       slot.height = e.height;
     }
+    for (let i = 0; i < this.allyTanks.length; i++) {
+      const a = this.allyTanks[i];
+      const slot = this.drivingObstacles[cursor++];
+      slot.x = a.x;
+      slot.z = a.z;
+      slot.radius = a.radius;
+      slot.height = a.height;
+    }
   }
 
-  private fillEnemyObstaclesScratch(selfIdx: number): void {
+  private fillEnemyObstaclesScratch(selfIdx: number, isAlly = false): void {
     let cursor = this.staticObstacleCount;
     const playerSlot = this.enemyObstaclesScratch[cursor++];
     playerSlot.x = this.tankState.x;
@@ -634,8 +676,18 @@ export class TankArenaEngine {
     playerSlot.height = this.tankState.height;
 
     for (let i = 0; i < this.enemyTanks.length; i++) {
-      if (i === selfIdx) continue;
+      if (!isAlly && i === selfIdx) continue;
       const other = this.enemyTanks[i];
+      const slot = this.enemyObstaclesScratch[cursor++];
+      slot.x = other.x;
+      slot.z = other.z;
+      slot.radius = other.radius;
+      slot.height = other.height;
+    }
+
+    for (let i = 0; i < this.allyTanks.length; i++) {
+      if (isAlly && i === selfIdx) continue;
+      const other = this.allyTanks[i];
       const slot = this.enemyObstaclesScratch[cursor++];
       slot.x = other.x;
       slot.z = other.z;
@@ -715,6 +767,9 @@ export class TankArenaEngine {
         nextMission.ridgelines,
         nextMission.playerSpawn.x,
         nextMission.playerSpawn.z,
+        nextMission.playableRadius,
+        nextMission.terrainSize,
+        nextMission.terrainSegments,
       );
 
       // Update atmosphere & lighting palette
@@ -749,8 +804,22 @@ export class TankArenaEngine {
         const rig =
           enemy.unitType === 'artillery'
             ? buildArtilleryRig(tilt)
-            : buildEnemyTankRig(tilt, Boolean(enemy.isHvt));
+            : buildEnemyTankRig(tilt, Boolean(enemy.isHvt), 'enemy');
         rig.syncFromState(enemy);
+        this.scene.add(rig.root);
+        return rig;
+      });
+
+      // Rebuild allied rigs for new mission roster
+      for (const rig of this.allyRigs) {
+        this.scene.remove(rig.root);
+        rig.dispose();
+      }
+      this.allyTanks = createAllyTanks(groundHeightAt, nextMission.allies ?? []);
+      this.allyRigs = this.allyTanks.map((ally, idx) => {
+        const tilt = idx % 2 === 0 ? 1 : -1;
+        const rig = buildEnemyTankRig(tilt, false, 'ally');
+        rig.syncFromState(ally);
         this.scene.add(rig.root);
         return rig;
       });
@@ -763,10 +832,16 @@ export class TankArenaEngine {
           radius: e.radius,
           height: e.height,
         })),
+        ...this.allyTanks.map((a) => ({
+          x: a.x,
+          z: a.z,
+          radius: a.radius,
+          height: a.height,
+        })),
       ];
       this.enemyObstaclesScratch = [
         ...this.env.obstacles,
-        ...Array.from({ length: this.enemyTanks.length }, () => ({
+        ...Array.from({ length: this.enemyTanks.length + this.allyTanks.length }, () => ({
           x: 0,
           z: 0,
           radius: 2.5,
@@ -788,6 +863,10 @@ export class TankArenaEngine {
     this.enemyTanks = createEnemyTanks(groundHeightAt, this.currentMission.enemies);
     for (let i = 0; i < this.enemyTanks.length; i++) {
       this.enemyRigs[i].syncFromState(this.enemyTanks[i]);
+    }
+    this.allyTanks = createAllyTanks(groundHeightAt, this.currentMission.allies ?? []);
+    for (let i = 0; i < this.allyTanks.length; i++) {
+      this.allyRigs[i].syncFromState(this.allyTanks[i]);
     }
     this.objectiveState = createInitialObjectiveState(this.currentMission);
     this.syncPlayerDrivingObstacles();
@@ -1073,7 +1152,10 @@ export class TankArenaEngine {
     const height = Math.max(1, this.container.clientHeight || window.innerHeight);
 
     this.camera.updateMatrixWorld();
-    const out: TargetScreenProjection[] = this.enemyTanks.map((e) => {
+    const allProjected = [...this.enemyTanks, ...this.allyTanks];
+    const maxHudDist = this.currentMission.isGrandBattle ? 62 : 54;
+    const out: TargetScreenProjection[] = allProjected.map((e) => {
+      const isAlly = e.faction === 'ally';
       const dist = Math.hypot(e.x - this.tankState.x, e.z - this.tankState.z);
       _projVec.set(e.x, e.y + 3.05, e.z).project(this.camera);
       const inDepth = _projVec.z >= -1 && _projVec.z <= 1;
@@ -1082,7 +1164,9 @@ export class TankArenaEngine {
         _projVec.x <= 0.95 &&
         _projVec.y >= -0.9 &&
         _projVec.y <= 0.92;
-      const withinHudRange = dist <= 54 || e.aiMode === 'engage' || e.hitCalloutTimer > 0;
+      const withinHudRange = isAlly
+        ? dist <= 72
+        : dist <= maxHudDist || e.aiMode === 'engage' || e.hitCalloutTimer > 0;
       const visible = inDepth && inViewport && withinHudRange;
       const xPx = (_projVec.x * 0.5 + 0.5) * width;
       const yPx = (-_projVec.y * 0.5 + 0.5) * height;
@@ -1092,8 +1176,8 @@ export class TankArenaEngine {
         opacity = 0;
       } else if (e.destroyed) {
         opacity = THREE.MathUtils.clamp(e.hitCalloutTimer / 0.65, 0, 1);
-      } else if (dist > 44 && e.aiMode === 'patrol' && e.hitCalloutTimer <= 0) {
-        opacity = THREE.MathUtils.clamp(1 - (dist - 44) / 10, 0.2, 1);
+      } else if (!isAlly && dist > maxHudDist - 10 && e.aiMode === 'patrol' && e.hitCalloutTimer <= 0) {
+        opacity = THREE.MathUtils.clamp(1 - (dist - (maxHudDist - 10)) / 10, 0.2, 1);
       }
       return {
         id: e.id,
@@ -1110,13 +1194,22 @@ export class TankArenaEngine {
 
   private emitRadarFrame(): void {
     if (!this.callbacks.onRadarFrame) return;
+    const radarRange = this.currentMission.radarRange ?? RADAR_PARAMS.maxRange;
     computeRadarBlips(
       this.tankState.x,
       this.tankState.z,
       this.tankState.turretWorldYaw,
       this.enemyTanks,
-      RADAR_PARAMS.maxRange,
+      radarRange,
       _radarScratch,
+    );
+    computeRadarBlips(
+      this.tankState.x,
+      this.tankState.z,
+      this.tankState.turretWorldYaw,
+      this.allyTanks,
+      radarRange,
+      _allyRadarScratch,
     );
     const turretHeadingDeg =
       ((-this.tankState.turretWorldYaw * 180) / Math.PI + 360) % 360;
@@ -1138,8 +1231,8 @@ export class TankArenaEngine {
       const dz = this.smokeCloud.z - this.tankState.z;
       const localRight = dx * rightX + dz * rightZ;
       const localFwd = dx * fwdX + dz * fwdZ;
-      smokeNx = localRight / RADAR_PARAMS.maxRange;
-      smokeNy = -localFwd / RADAR_PARAMS.maxRange;
+      smokeNx = localRight / radarRange;
+      smokeNy = -localFwd / radarRange;
       const lifeNorm = this.smokeCloud.age / Math.max(0.1, this.smokeCloud.duration);
       smokeFade = lifeNorm > 0.75 ? Math.max(0, 1 - (lifeNorm - 0.75) / 0.25) : 1;
     }
@@ -1154,21 +1247,22 @@ export class TankArenaEngine {
       const localRight = dx * rightX + dz * rightZ;
       const localFwd = dx * fwdX + dz * fwdZ;
       const dist = Math.hypot(localRight, localFwd);
-      const scale = dist > RADAR_PARAMS.maxRange ? 1 / dist : 1 / RADAR_PARAMS.maxRange;
+      const scale = dist > radarRange ? 1 / dist : 1 / radarRange;
       hzNx = localRight * scale;
       hzNy = -localFwd * scale;
-      hzRadiusNorm = hz.radius / RADAR_PARAMS.maxRange;
+      hzRadiusNorm = hz.radius / radarRange;
     }
 
     this.callbacks.onRadarFrame({
       turretHeadingDeg,
       hullRelativeDeg,
       blips: _radarScratch,
+      allyBlips: _allyRadarScratch,
       smokeBlip: {
         active: this.smokeCloud.active,
         nx: smokeNx,
         ny: smokeNy,
-        radiusNorm: this.smokeCloud.radius / RADAR_PARAMS.maxRange,
+        radiusNorm: this.smokeCloud.radius / radarRange,
         fade: smokeFade,
       },
       holdZoneBlip: {
@@ -1209,13 +1303,26 @@ export class TankArenaEngine {
     const objectiveSig = `${this.currentMission.id}:${holdTenths}:${this.objectiveState.playerInZone ? 1 : 0}:${this.objectiveState.hvtHp}:${this.objectiveState.hvtDestroyed ? 1 : 0}:${this.objectiveState.completed ? 1 : 0}`;
 
     let enemiesRemaining = 0;
+    const zoneRemaining: [number, number, number] = [0, 0, 0];
+    const zoneTotals: [number, number, number] = [0, 0, 0];
     let enemySig = '';
     for (let i = 0; i < this.enemyTanks.length; i++) {
       const e = this.enemyTanks[i];
       if (!e.destroyed) enemiesRemaining++;
+      if (e.zone === 1 || e.zone === 2 || e.zone === 3) {
+        zoneTotals[e.zone - 1]++;
+        if (!e.destroyed) zoneRemaining[e.zone - 1]++;
+      }
       const calloutVis = e.hitCalloutTimer > 0 ? 1 : 0;
       const tele = e.telegraphTimer > 0 && !e.destroyed ? 1 : 0;
       enemySig += `${e.id}:${e.hp}:${e.destroyed ? 1 : 0}:${e.aiMode}:${tele}:${e.lastHitArc ?? ''}:${e.lastHitDamage}:${calloutVis}|`;
+    }
+    let alliesRemaining = 0;
+    for (let i = 0; i < this.allyTanks.length; i++) {
+      const a = this.allyTanks[i];
+      if (!a.destroyed) alliesRemaining++;
+      const calloutVis = a.hitCalloutTimer > 0 ? 1 : 0;
+      enemySig += `A:${a.id}:${a.hp}:${a.destroyed ? 1 : 0}:${a.aiMode}:${calloutVis}|`;
     }
 
     if (
@@ -1258,6 +1365,8 @@ export class TankArenaEngine {
         id: e.id,
         label: e.label,
         unitType: e.unitType,
+        faction: 'enemy',
+        zone: e.zone,
         isHvt: Boolean(e.isHvt),
         hp: e.hp,
         maxHp: e.maxHp,
@@ -1267,6 +1376,21 @@ export class TankArenaEngine {
         lastHitArc: e.lastHitArc,
         lastHitDamage: e.lastHitDamage,
         hitCalloutVisible: e.hitCalloutTimer > 0,
+      }));
+      const allies: EnemyHudInfo[] = this.allyTanks.map((a) => ({
+        id: a.id,
+        label: a.label,
+        unitType: a.unitType,
+        faction: 'ally',
+        isHvt: false,
+        hp: a.hp,
+        maxHp: a.maxHp,
+        destroyed: a.destroyed,
+        aiMode: a.aiMode,
+        telegraphing: false,
+        lastHitArc: a.lastHitArc,
+        lastHitDamage: a.lastHitDamage,
+        hitCalloutVisible: a.hitCalloutTimer > 0,
       }));
 
       this.callbacks.onHudUpdate({
@@ -1310,6 +1434,13 @@ export class TankArenaEngine {
         damageTaken: this.damageTaken,
         gameOutcome: this.gameOutcome,
         enemies,
+        isGrandBattle: Boolean(this.currentMission.isGrandBattle),
+        alliesRemaining,
+        alliesTotal: this.allyTanks.length,
+        allies,
+        zoneRemaining,
+        zoneTotals,
+        radarRange: this.currentMission.radarRange ?? RADAR_PARAMS.maxRange,
       });
     }
   }
@@ -1412,7 +1543,7 @@ export class TankArenaEngine {
             const enemy = this.enemyTanks[eIdx];
             if (enemy.destroyed) continue;
             const prevMode = enemy.aiMode;
-            this.fillEnemyObstaclesScratch(eIdx);
+            this.fillEnemyObstaclesScratch(eIdx, false);
             const aiRes = stepEnemyAI(
               enemy,
               this.tankState,
@@ -1421,6 +1552,7 @@ export class TankArenaEngine {
               sliceDt,
               Math.random,
               this.smokeCloudsScratch,
+              this.allyTanks,
             );
             if (enemy.aiMode !== prevMode || aiRes.telegraphStarted) {
               combatStateChanged = true;
@@ -1478,7 +1610,52 @@ export class TankArenaEngine {
             }
           }
 
-          // Step airborne shells against enemy tanks, player tank, obstacles, and terrain
+          // Step AI allied tanks (follow player loosely, engage enemies in range)
+          for (let aIdx = 0; aIdx < this.allyTanks.length; aIdx++) {
+            const ally = this.allyTanks[aIdx];
+            if (ally.destroyed) continue;
+            this.fillEnemyObstaclesScratch(aIdx, true);
+            const aiRes = stepAllyAI(
+              ally,
+              this.tankState,
+              this.enemyTanks,
+              this.enemyObstaclesScratch,
+              groundHeightAt,
+              sliceDt,
+              Math.random,
+              this.smokeCloudsScratch,
+            );
+            if (aiRes.shouldFire) {
+              this.allyRigs[aIdx].syncFromState(ally);
+              this.allyRigs[aIdx].getMuzzlePose(_muzzlePos, _muzzleDir);
+              const distToAlly = Math.hypot(
+                ally.x - this.tankState.x,
+                ally.z - this.tankState.z,
+              );
+              const cosP = Math.cos(aiRes.firePitch);
+              const dirX = -Math.sin(aiRes.fireYaw) * cosP;
+              const dirY = Math.sin(aiRes.firePitch);
+              const dirZ = -Math.cos(aiRes.fireYaw) * cosP;
+              spawnShell(
+                this.effectsPool.shells,
+                _muzzlePos.x,
+                _muzzlePos.y,
+                _muzzlePos.z,
+                dirX,
+                dirY,
+                dirZ,
+                BALLISTICS_PARAMS.muzzleSpeed,
+                'ally',
+                ally.id,
+                ally.shellDamage,
+              );
+              ally.recoilOffset = 0.42;
+              ally.flashIntensity = 1.0;
+              tankSound.playEnemyFire(distToAlly * 1.15);
+            }
+          }
+
+          // Step airborne shells against enemy tanks, player tank, allied tanks, obstacles, and terrain
           const impacts = stepShells(
             this.effectsPool.shells,
             this.env.obstacles,
@@ -1487,6 +1664,7 @@ export class TankArenaEngine {
             _impactsScratch,
             this.enemyTanks,
             this.tankState,
+            this.allyTanks,
           );
           for (let i = 0; i < impacts.length; i++) {
             const impact = impacts[i];
@@ -1515,6 +1693,22 @@ export class TankArenaEngine {
                 tankSound.playTargetDestroy();
                 this.hitstopTimer = 0.04;
                 this.cameraTrauma = Math.min(1.0, this.cameraTrauma + 0.55);
+              }
+            } else if (impact.hitType === 'ally' && impact.hitArc) {
+              combatStateChanged = true;
+              if (impact.justDestroyed && impact.targetId) {
+                const hitAlly = this.allyTanks.find(
+                  (t) => t.id === impact.targetId,
+                );
+                if (hitAlly) {
+                  hitAlly.hitCalloutTimer = 2.4;
+                  this.effectsPool.spawnDestroyBurst(
+                    hitAlly.x,
+                    hitAlly.y,
+                    hitAlly.z,
+                  );
+                }
+                tankSound.playTargetDestroy();
               }
             } else if (impact.hitType === 'player' && impact.hitArc) {
               combatStateChanged = true;
@@ -1569,6 +1763,31 @@ export class TankArenaEngine {
             e.koProgress = Math.min(1, e.koProgress + frameDt / 0.45);
           }
           this.enemyRigs[i].syncFromState(e);
+        }
+
+        // Update allied tank hit flashes, recoil, muzzle flash, callout decay & KO animation
+        for (let i = 0; i < this.allyTanks.length; i++) {
+          const a = this.allyTanks[i];
+          if (a.hitFlashTimer > 0) {
+            a.hitFlashTimer = Math.max(0, a.hitFlashTimer - frameDt);
+          }
+          if (a.hitCalloutTimer > 0) {
+            a.hitCalloutTimer = Math.max(0, a.hitCalloutTimer - frameDt);
+          }
+          if (a.recoilOffset > 0.001) {
+            a.recoilOffset *= Math.exp(-7.5 * frameDt);
+          } else {
+            a.recoilOffset = 0;
+          }
+          if (a.flashIntensity > 0.01) {
+            a.flashIntensity = Math.max(0, a.flashIntensity - frameDt * 11.5);
+          } else {
+            a.flashIntensity = 0;
+          }
+          if (a.destroyed && a.koProgress < 1) {
+            a.koProgress = Math.min(1, a.koProgress + frameDt / 0.45);
+          }
+          this.allyRigs[i].syncFromState(a);
         }
 
         // Step active campaign mission objective (destroy_all, hold_position, eliminate_hvt)
@@ -1830,6 +2049,9 @@ export class TankArenaEngine {
     this.env.dispose();
     this.tankRig.dispose();
     for (const rig of this.enemyRigs) {
+      rig.dispose();
+    }
+    for (const rig of this.allyRigs) {
       rig.dispose();
     }
     this.dustPool.dispose();

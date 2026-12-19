@@ -1,4 +1,4 @@
-import { ARENA_PLAYABLE_RADIUS } from './terrain';
+import { ARENA_PLAYABLE_RADIUS, getActivePlayableRadius } from './terrain';
 
 export interface TankControlInput {
   throttle: number; // -1 (reverse) .. 0 .. +1 (forward)
@@ -111,7 +111,7 @@ export function getTankClassSpec(tankClass: TankClassId = 'medium'): TankClassSp
 
 export interface ShellState {
   active: boolean;
-  owner: 'player' | 'enemy';
+  owner: 'player' | 'enemy' | 'ally';
   shooterId: string;
   shellKind: 'direct' | 'artillery';
   x: number;
@@ -136,7 +136,7 @@ export interface ShellImpact {
   x: number;
   y: number;
   z: number;
-  hitType: 'terrain' | 'obstacle' | 'enemy' | 'player';
+  hitType: 'terrain' | 'obstacle' | 'enemy' | 'player' | 'ally';
   shellKind?: 'direct' | 'artillery';
   isSplash?: boolean;
   targetId?: string;
@@ -185,7 +185,11 @@ export interface EnemyTankState extends TankState {
   id: string;
   label: string;
   unitType: EnemyUnitType;
+  faction?: 'enemy' | 'ally';
   isHvt?: boolean;
+  zone?: 1 | 2 | 3;
+  followOffsetX?: number;
+  followOffsetZ?: number;
   radius: number;
   koProgress: number;
   recoilOffset: number;
@@ -427,6 +431,24 @@ export interface EnemySpawnConfig {
   maxHp?: number;
   shellDamage?: number;
   isHvt?: boolean;
+  detectionRange?: number;
+  reloadDuration?: number;
+  zone?: 1 | 2 | 3;
+}
+
+export interface AllySpawnConfig {
+  id: string;
+  label: string;
+  x: number;
+  z: number;
+  yaw: number;
+  followOffsetX: number;
+  followOffsetZ: number;
+  maxHp?: number;
+  shellDamage?: number;
+  detectionRange?: number;
+  reloadDuration?: number;
+  initialReload?: number;
 }
 
 export function createEnemyTanks(
@@ -440,11 +462,21 @@ export function createEnemyTanks(
     const shellDamage =
       spawn.shellDamage ??
       (isArtillery ? ARTILLERY_PARAMS.directDamage : ARMOR_PARAMS.shellBaseDamage);
+    const defaultDetection = isArtillery
+      ? ARTILLERY_PARAMS.detectionRange
+      : spawn.isHvt
+        ? ENEMY_PARAMS.detectionRange + 6
+        : ENEMY_PARAMS.detectionRange;
+    const defaultReload = isArtillery
+      ? ARTILLERY_PARAMS.reloadDuration
+      : ENEMY_PARAMS.reloadDuration;
     return {
       id: spawn.id,
       label: spawn.label,
       unitType: spawn.unitType,
+      faction: 'enemy',
       isHvt: Boolean(spawn.isHvt),
+      zone: spawn.zone,
       tankClass: 'medium',
       shellDamage,
       x: spawn.x,
@@ -475,11 +507,7 @@ export function createEnemyTanks(
       aiMode: 'patrol',
       waypoints: spawn.waypoints,
       waypointIndex: 1,
-      detectionRange: isArtillery
-        ? ARTILLERY_PARAMS.detectionRange
-        : spawn.isHvt
-          ? ENEMY_PARAMS.detectionRange + 6
-          : ENEMY_PARAMS.detectionRange,
+      detectionRange: spawn.detectionRange ?? defaultDetection,
       preferredRange: isArtillery
         ? ARTILLERY_PARAMS.preferredRange
         : ENEMY_PARAMS.preferredRange,
@@ -488,12 +516,68 @@ export function createEnemyTanks(
         : TANK_PARAMS.maxBarrelPitch,
       losMemoryTimer: 0,
       reloadRemaining: spawn.initialReload,
-      reloadDuration: isArtillery
-        ? ARTILLERY_PARAMS.reloadDuration
-        : ENEMY_PARAMS.reloadDuration,
+      reloadDuration: spawn.reloadDuration ?? defaultReload,
       telegraphTimer: 0,
       strafeSign: idx % 2 === 0 ? 1 : -1,
       strafeSwitchTimer: 2.6 + idx * 0.4,
+    };
+  });
+}
+
+export function createAllyTanks(
+  getHeight: (x: number, z: number) => number,
+  spawns: readonly AllySpawnConfig[],
+): EnemyTankState[] {
+  return spawns.map((spawn, idx) => {
+    const maxHp = spawn.maxHp ?? 115;
+    const shellDamage = spawn.shellDamage ?? 30;
+    return {
+      id: spawn.id,
+      label: spawn.label,
+      unitType: 'tank',
+      faction: 'ally',
+      isHvt: false,
+      followOffsetX: spawn.followOffsetX,
+      followOffsetZ: spawn.followOffsetZ,
+      tankClass: 'medium',
+      shellDamage,
+      x: spawn.x,
+      y: getHeight(spawn.x, spawn.z),
+      z: spawn.z,
+      yaw: spawn.yaw,
+      turretWorldYaw: spawn.yaw,
+      barrelPitch: 0.02,
+      forwardSpeed: 0,
+      angularVelocity: 0,
+      pitch: 0,
+      roll: 0,
+      trackDistance: 0,
+      hp: maxHp,
+      maxHp,
+      halfWidth: 1.75,
+      halfLength: 2.55,
+      radius: 2.5,
+      height: 2.45,
+      destroyed: false,
+      hitFlashTimer: 0,
+      koProgress: 0,
+      lastHitArc: null,
+      lastHitDamage: 0,
+      hitCalloutTimer: 0,
+      recoilOffset: 0,
+      flashIntensity: 0,
+      aiMode: 'patrol',
+      waypoints: [{ x: spawn.x, z: spawn.z }],
+      waypointIndex: 0,
+      detectionRange: spawn.detectionRange ?? 54,
+      preferredRange: 30,
+      maxBarrelPitch: TANK_PARAMS.maxBarrelPitch,
+      losMemoryTimer: 0,
+      reloadRemaining: spawn.initialReload ?? 2.0 + idx * 0.45,
+      reloadDuration: spawn.reloadDuration ?? 5.4,
+      telegraphTimer: 0,
+      strafeSign: idx % 2 === 0 ? 1 : -1,
+      strafeSwitchTimer: 2.8 + idx * 0.4,
     };
   });
 }
@@ -763,7 +847,7 @@ export function stepTankPhysics(
 
   // 5. Keep within outer playable basin
   const radialSq = state.x * state.x + state.z * state.z;
-  const limit = TANK_PARAMS.arenaLimit;
+  const limit = Math.max(20, getActivePlayableRadius() - 2.5);
   if (radialSq > limit * limit) {
     const radial = Math.sqrt(radialSq);
     state.x = (state.x / radial) * limit;
@@ -937,7 +1021,7 @@ export function spawnShell(
   dirY: number,
   dirZ: number,
   speed: number = BALLISTICS_PARAMS.muzzleSpeed,
-  owner: 'player' | 'enemy' = 'player',
+  owner: 'player' | 'enemy' | 'ally' = 'player',
   shooterId = 'player',
   damage: number = ARMOR_PARAMS.shellBaseDamage,
 ): boolean {
@@ -1275,6 +1359,7 @@ export function stepEnemyAI(
   rawDt: number,
   rng: () => number = Math.random,
   smokeClouds: readonly SmokeCloudState[] = [],
+  allies: readonly EnemyTankState[] = [],
 ): EnemyAiStepResult {
   const result: EnemyAiStepResult = {
     shouldFire: false,
@@ -1300,17 +1385,56 @@ export function stepEnemyAI(
     enemy.reloadRemaining = Math.max(0, enemy.reloadRemaining - dt);
   }
 
-  const toPlayerX = player.x - enemy.x;
-  const toPlayerZ = player.z - enemy.z;
-  const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
-  const playerInSmoke =
-    smokeClouds.length > 0 && isPointInSmoke(player.x, player.z, smokeClouds);
+  // Pick closest live hostile target (player or allied AI tank) for direct/indirect fire
+  let target: TankState = player;
+  let distToTarget = Math.hypot(player.x - enemy.x, player.z - enemy.z);
+  if (player.destroyed) distToTarget = Infinity;
+  if (allies.length > 0 && enemy.unitType !== 'artillery') {
+    for (let i = 0; i < allies.length; i++) {
+      const ally = allies[i];
+      if (ally.destroyed) continue;
+      const d = Math.hypot(ally.x - enemy.x, ally.z - enemy.z);
+      if (d <= enemy.detectionRange && d + 2.5 < distToTarget) {
+        const allyLos = hasLineOfSight(
+          enemy.x,
+          enemy.y,
+          enemy.z,
+          ally.x,
+          ally.y,
+          ally.z,
+          obstacles,
+          getHeight,
+          smokeClouds,
+        );
+        if (allyLos) {
+          target = ally;
+          distToTarget = d;
+        }
+      }
+    }
+  } else if (allies.length > 0 && player.destroyed) {
+    for (let i = 0; i < allies.length; i++) {
+      const ally = allies[i];
+      if (ally.destroyed) continue;
+      const d = Math.hypot(ally.x - enemy.x, ally.z - enemy.z);
+      if (d < distToTarget) {
+        target = ally;
+        distToTarget = d;
+      }
+    }
+  }
+
+  const toTargetX = target.x - enemy.x;
+  const toTargetZ = target.z - enemy.z;
+  const distToPlayer = Number.isFinite(distToTarget) ? distToTarget : Math.hypot(player.x - enemy.x, player.z - enemy.z);
+  const targetInSmoke =
+    smokeClouds.length > 0 && isPointInSmoke(target.x, target.z, smokeClouds);
 
   if (enemy.unitType === 'artillery') {
     // Smoke breaks forward observation / spotter targeting for indirect artillery
     const inArtilleryBand =
-      !player.destroyed &&
-      !playerInSmoke &&
+      !target.destroyed &&
+      !targetInSmoke &&
       distToPlayer <= enemy.detectionRange &&
       distToPlayer >= ARTILLERY_PARAMS.minRange;
 
@@ -1318,10 +1442,10 @@ export function stepEnemyAI(
       enemy.aiMode = 'engage';
       enemy.losMemoryTimer = ENEMY_PARAMS.losMemoryDuration;
     } else if (enemy.aiMode === 'engage') {
-      const decayMult = playerInSmoke ? 3.5 : 1.0;
+      const decayMult = targetInSmoke ? 3.5 : 1.0;
       enemy.losMemoryTimer = Math.max(0, enemy.losMemoryTimer - dt * decayMult);
       enemy.telegraphTimer = 0;
-      if (enemy.losMemoryTimer <= 0 || player.destroyed) {
+      if (enemy.losMemoryTimer <= 0 || target.destroyed) {
         enemy.aiMode = 'patrol';
       }
     }
@@ -1348,8 +1472,8 @@ export function stepEnemyAI(
       steer = clamp(yawErr * 1.1, -0.5, 0.5);
       throttle = Math.abs(yawErr) > 0.7 ? 0.12 : 0.4;
     } else if (enemy.aiMode === 'engage') {
-      // Gently pivot hull roughly toward player's quadrant without driving out of nest
-      const desiredHullYaw = Math.atan2(-toPlayerX, -toPlayerZ);
+      // Gently pivot hull roughly toward target's quadrant without driving out of nest
+      const desiredHullYaw = Math.atan2(-toTargetX, -toTargetZ);
       const yawErr = normalizeAngle(desiredHullYaw - enemy.yaw);
       steer = Math.abs(yawErr) > 0.14 ? clamp(yawErr * 0.7, -0.45, 0.45) : 0;
       throttle = 0;
@@ -1367,7 +1491,7 @@ export function stepEnemyAI(
     );
 
     const desiredYaw =
-      enemy.aiMode === 'engage' ? Math.atan2(-toPlayerX, -toPlayerZ) : enemy.yaw;
+      enemy.aiMode === 'engage' ? Math.atan2(-toTargetX, -toTargetZ) : enemy.yaw;
     const rangeNorm = clamp(distToPlayer / enemy.detectionRange, 0, 1);
     const desiredPitch =
       enemy.aiMode === 'engage'
@@ -1391,8 +1515,8 @@ export function stepEnemyAI(
           enemy.reloadRemaining = enemy.reloadDuration;
           const scatterAngle = rng() * Math.PI * 2;
           const scatterR = (0.25 + 0.75 * rng()) * ARTILLERY_PARAMS.scatterRadius;
-          const tx = player.x + Math.cos(scatterAngle) * scatterR;
-          const tz = player.z + Math.sin(scatterAngle) * scatterR;
+          const tx = target.x + Math.cos(scatterAngle) * scatterR;
+          const tz = target.z + Math.sin(scatterAngle) * scatterR;
           const ty = getHeight(tx, tz);
           result.shouldFire = true;
           result.fireKind = 'artillery';
@@ -1414,16 +1538,16 @@ export function stepEnemyAI(
   }
 
   // Standard combat tank AI
-  const inRange = !player.destroyed && distToPlayer <= enemy.detectionRange;
+  const inRange = !target.destroyed && distToPlayer <= enemy.detectionRange;
   const clearLos =
     inRange &&
     hasLineOfSight(
       enemy.x,
       enemy.y,
       enemy.z,
-      player.x,
-      player.y,
-      player.z,
+      target.x,
+      target.y,
+      target.z,
       obstacles,
       getHeight,
       smokeClouds,
@@ -1435,15 +1559,16 @@ export function stepEnemyAI(
   } else if (enemy.aiMode === 'engage') {
     const smokeBlocked =
       smokeClouds.length > 0 &&
-      segmentIntersectsSmoke(enemy.x, enemy.z, player.x, player.z, smokeClouds);
+      segmentIntersectsSmoke(enemy.x, enemy.z, target.x, target.z, smokeClouds);
     enemy.losMemoryTimer = Math.max(0, enemy.losMemoryTimer - dt * (smokeBlocked ? 3.5 : 1.0));
-    if (enemy.losMemoryTimer <= 0 || player.destroyed) {
+    if (enemy.losMemoryTimer <= 0 || target.destroyed) {
       enemy.aiMode = 'patrol';
       enemy.telegraphTimer = 0;
     }
   }
 
   // Decide steering goal & turret target
+  const arenaGoalBound = Math.max(20, getActivePlayableRadius() - 6.5);
   let goalX = enemy.x;
   let goalZ = enemy.z;
   let maxSpeed: number = ENEMY_PARAMS.patrolSpeed;
@@ -1472,30 +1597,30 @@ export function stepEnemyAI(
 
     // Tactical repositioning goal: circle/strafe at preferred standoff range
     const safeDist = Math.max(1.0, distToPlayer);
-    const awayX = (enemy.x - player.x) / safeDist;
-    const awayZ = (enemy.z - player.z) / safeDist;
+    const awayX = (enemy.x - target.x) / safeDist;
+    const awayZ = (enemy.z - target.z) / safeDist;
     const tangX = -awayZ * enemy.strafeSign;
     const tangZ = awayX * enemy.strafeSign;
     const strafeOffset = 10.5;
     goalX = clamp(
-      player.x + awayX * enemy.preferredRange + tangX * strafeOffset,
-      -TANK_PARAMS.arenaLimit + 4,
-      TANK_PARAMS.arenaLimit - 4,
+      target.x + awayX * enemy.preferredRange + tangX * strafeOffset,
+      -arenaGoalBound,
+      arenaGoalBound,
     );
     goalZ = clamp(
-      player.z + awayZ * enemy.preferredRange + tangZ * strafeOffset,
-      -TANK_PARAMS.arenaLimit + 4,
-      TANK_PARAMS.arenaLimit - 4,
+      target.z + awayZ * enemy.preferredRange + tangZ * strafeOffset,
+      -arenaGoalBound,
+      arenaGoalBound,
     );
 
-    // Ballistic gravity compensation aim toward player
+    // Ballistic gravity compensation aim toward target
     const flightTime = safeDist / BALLISTICS_PARAMS.muzzleSpeed;
     const gravComp = 0.5 * BALLISTICS_PARAMS.gravity * flightTime * flightTime;
     const aim = aimAnglesToWorldPoint(
       enemy,
-      player.x,
-      player.y + 1.2 + gravComp,
-      player.z,
+      target.x,
+      target.y + 1.2 + gravComp,
+      target.z,
     );
     desiredTurretYaw = aim.yaw;
     desiredBarrelPitch = aim.pitch;
@@ -1513,7 +1638,7 @@ export function stepEnemyAI(
     const yawErr = normalizeAngle(desiredHullYaw - enemy.yaw);
 
     if (enemy.aiMode === 'engage' && distToPlayer < 16 && Math.abs(yawErr) > 2.0) {
-      // Back out slightly if player rushes close
+      // Back out slightly if target rushes close
       const reverseYawErr = normalizeAngle(desiredHullYaw - normalizeAngle(enemy.yaw + Math.PI));
       steer = clamp(reverseYawErr * 1.6, -1, 1);
       throttle = -0.7;
@@ -1563,6 +1688,162 @@ export function stepEnemyAI(
     }
   } else {
     enemy.telegraphTimer = 0;
+  }
+
+  return result;
+}
+
+/**
+ * Simple allied AI tank behavior:
+ * - Paths loosely toward a flanking offset near the player's position.
+ * - Acquires and fires at the nearest visible enemy within detectionRange.
+ */
+export function stepAllyAI(
+  ally: EnemyTankState,
+  player: TankState,
+  enemies: readonly EnemyTankState[],
+  obstacles: readonly ObstacleCollider[],
+  getHeight: (x: number, z: number) => number,
+  rawDt: number,
+  rng: () => number = Math.random,
+  smokeClouds: readonly SmokeCloudState[] = [],
+): EnemyAiStepResult {
+  const result: EnemyAiStepResult = {
+    shouldFire: false,
+    fireKind: 'direct',
+    fireYaw: ally.turretWorldYaw,
+    firePitch: ally.barrelPitch,
+    targetX: player.x,
+    targetY: player.y,
+    targetZ: player.z,
+    telegraphStarted: false,
+  };
+
+  if (ally.destroyed) {
+    ally.forwardSpeed = 0;
+    ally.angularVelocity = 0;
+    return result;
+  }
+
+  const dt = Math.min(Math.max(rawDt, 0), 0.05);
+  if (dt <= 0) return result;
+
+  if (ally.reloadRemaining > 0) {
+    ally.reloadRemaining = Math.max(0, ally.reloadRemaining - dt);
+  }
+
+  // Acquire nearest live enemy within range with clear LOS
+  let target: EnemyTankState | null = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    if (e.destroyed) continue;
+    const d = Math.hypot(e.x - ally.x, e.z - ally.z);
+    if (d <= ally.detectionRange && d < bestDist) {
+      const los = hasLineOfSight(
+        ally.x,
+        ally.y,
+        ally.z,
+        e.x,
+        e.y,
+        e.z,
+        obstacles,
+        getHeight,
+        smokeClouds,
+      );
+      if (los) {
+        bestDist = d;
+        target = e;
+      }
+    }
+  }
+
+  if (target) {
+    ally.aiMode = 'engage';
+    ally.losMemoryTimer = 2.5;
+  } else if (ally.aiMode === 'engage') {
+    ally.losMemoryTimer = Math.max(0, ally.losMemoryTimer - dt);
+    if (ally.losMemoryTimer <= 0) {
+      ally.aiMode = 'patrol';
+      ally.telegraphTimer = 0;
+    }
+  }
+
+  // Move loosely toward flanking offset near player
+  const arenaGoalBound = Math.max(20, getActivePlayableRadius() - 6.5);
+  const offX = ally.followOffsetX ?? -16;
+  const offZ = ally.followOffsetZ ?? 6;
+  const sinY = Math.sin(player.yaw);
+  const cosY = Math.cos(player.yaw);
+  const anchorX = clamp(player.x + offX * cosY + offZ * sinY, -arenaGoalBound, arenaGoalBound);
+  const anchorZ = clamp(player.z - offX * sinY + offZ * cosY, -arenaGoalBound, arenaGoalBound);
+
+  let goalX = anchorX;
+  let goalZ = anchorZ;
+  if (target && bestDist < 22) {
+    // Keep modest spacing away from target when engaged
+    const inv = 1 / Math.max(1, bestDist);
+    goalX = clamp(target.x + (ally.x - target.x) * inv * 24, -arenaGoalBound, arenaGoalBound);
+    goalZ = clamp(target.z + (ally.z - target.z) * inv * 24, -arenaGoalBound, arenaGoalBound);
+  }
+
+  const gdx = goalX - ally.x;
+  const gdz = goalZ - ally.z;
+  const gDist = Math.hypot(gdx, gdz);
+  let throttle = 0;
+  let steer = 0;
+  if (gDist > 4.5) {
+    const desiredHullYaw = Math.atan2(-gdx, -gdz);
+    const yawErr = normalizeAngle(desiredHullYaw - ally.yaw);
+    steer = clamp(yawErr * 1.55, -1, 1);
+    throttle = Math.abs(yawErr) > 1.0 ? 0.2 : gDist > 16 ? 0.9 : 0.65;
+  }
+
+  stepTankPhysics(ally, { throttle, steer }, obstacles, getHeight, dt, 10.5);
+
+  let desiredTurretYaw = ally.yaw;
+  let desiredBarrelPitch = 0.02;
+  if (target) {
+    const safeDist = Math.max(1, bestDist);
+    const flightTime = safeDist / BALLISTICS_PARAMS.muzzleSpeed;
+    const gravComp = 0.5 * BALLISTICS_PARAMS.gravity * flightTime * flightTime;
+    const aim = aimAnglesToWorldPoint(
+      ally,
+      target.x,
+      target.y + 1.2 + gravComp,
+      target.z,
+    );
+    desiredTurretYaw = aim.yaw;
+    desiredBarrelPitch = aim.pitch;
+    result.targetX = target.x;
+    result.targetY = target.y;
+    result.targetZ = target.z;
+  }
+
+  stepTurretAim(ally, desiredTurretYaw, desiredBarrelPitch, dt, 2.2);
+
+  if (target) {
+    const turretErr = Math.abs(normalizeAngle(desiredTurretYaw - ally.turretWorldYaw));
+    if (ally.telegraphTimer > 0) {
+      ally.telegraphTimer = Math.max(0, ally.telegraphTimer - dt);
+      if (ally.telegraphTimer === 0) {
+        ally.reloadRemaining = ally.reloadDuration;
+        const spreadYaw = (rng() * 2 - 1) * 0.055;
+        const spreadPitch = (rng() * 2 - 1) * 0.022;
+        result.shouldFire = true;
+        result.fireYaw = normalizeAngle(ally.turretWorldYaw + spreadYaw);
+        result.firePitch = clamp(
+          ally.barrelPitch + spreadPitch,
+          TANK_PARAMS.minBarrelPitch,
+          TANK_PARAMS.maxBarrelPitch,
+        );
+      }
+    } else if (ally.reloadRemaining <= 0.0001 && turretErr < 0.24) {
+      ally.telegraphTimer = 0.35;
+      result.telegraphStarted = true;
+    }
+  } else {
+    ally.telegraphTimer = 0;
   }
 
   return result;
@@ -1736,6 +2017,7 @@ export function stepShells(
   outImpacts: ShellImpact[] = [],
   enemies: EnemyTankState[] = [],
   player?: TankState,
+  allies: EnemyTankState[] = [],
 ): ShellImpact[] {
   outImpacts.length = 0;
   const dt = Math.min(Math.max(rawDt, 0), 0.05);
@@ -1766,8 +2048,8 @@ export function stepShells(
       s.y += s.vy * subDt;
       s.z += s.vz * subDt;
 
-      // 1A. Player shells check enemy tanks
-      if (s.owner === 'player') {
+      // 1A. Player & Ally shells check enemy tanks (no friendly fire)
+      if (s.owner === 'player' || s.owner === 'ally') {
         let hitEnemy = false;
         for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
           const enemy = enemies[eIdx];
@@ -1829,45 +2111,93 @@ export function stepShells(
           }
         }
         if (hitEnemy) break;
-      } else if (player && !player.destroyed) {
-        // 1B. Enemy shells check player tank using the same facing-based armor model
-        const res = intersectSegmentTankOBB(
-          prevX,
-          prevY,
-          prevZ,
-          s.x,
-          s.y,
-          s.z,
-          player,
-          s.vx,
-          s.vz,
-        );
-        if (res.hit) {
-          s.active = false;
-          const damage = computeDirectionalDamage(res.arc, baseDamage);
-          const prevHp = player.hp;
-          player.hp = Math.max(0, player.hp - damage);
-          const justDestroyed = prevHp > 0 && player.hp === 0;
-          if (justDestroyed) {
-            player.destroyed = true;
+      } else {
+        // 1B. Enemy shells check player tank and allied tanks
+        let hitFriendly = false;
+        if (player && !player.destroyed) {
+          const res = intersectSegmentTankOBB(
+            prevX,
+            prevY,
+            prevZ,
+            s.x,
+            s.y,
+            s.z,
+            player,
+            s.vx,
+            s.vz,
+          );
+          if (res.hit) {
+            s.active = false;
+            const damage = computeDirectionalDamage(res.arc, baseDamage);
+            const prevHp = player.hp;
+            player.hp = Math.max(0, player.hp - damage);
+            const justDestroyed = prevHp > 0 && player.hp === 0;
+            if (justDestroyed) {
+              player.destroyed = true;
+            }
+            player.hitFlashTimer = 0.2;
+            player.lastHitArc = res.arc;
+            player.lastHitDamage = damage;
+            player.hitCalloutTimer = 1.9;
+            outImpacts.push({
+              x: res.x,
+              y: res.y,
+              z: res.z,
+              hitType: 'player',
+              shellKind: s.shellKind,
+              targetId: 'player',
+              hitArc: res.arc,
+              damage,
+              justDestroyed,
+            });
+            hitFriendly = true;
           }
-          player.hitFlashTimer = 0.2;
-          player.lastHitArc = res.arc;
-          player.lastHitDamage = damage;
-          player.hitCalloutTimer = 1.9;
-          outImpacts.push({
-            x: res.x,
-            y: res.y,
-            z: res.z,
-            hitType: 'player',
-            shellKind: s.shellKind,
-            targetId: 'player',
-            hitArc: res.arc,
-            damage,
-            justDestroyed,
-          });
-          break;
         }
+        if (!hitFriendly && allies.length > 0) {
+          for (let aIdx = 0; aIdx < allies.length; aIdx++) {
+            const ally = allies[aIdx];
+            if (ally.destroyed) continue;
+            const res = intersectSegmentTankOBB(
+              prevX,
+              prevY,
+              prevZ,
+              s.x,
+              s.y,
+              s.z,
+              ally,
+              s.vx,
+              s.vz,
+            );
+            if (res.hit) {
+              s.active = false;
+              const damage = computeDirectionalDamage(res.arc, baseDamage);
+              const prevHp = ally.hp;
+              ally.hp = Math.max(0, ally.hp - damage);
+              const justDestroyed = prevHp > 0 && ally.hp === 0;
+              if (justDestroyed) {
+                ally.destroyed = true;
+              }
+              ally.hitFlashTimer = 0.14;
+              ally.lastHitArc = res.arc;
+              ally.lastHitDamage = damage;
+              ally.hitCalloutTimer = justDestroyed ? 2.4 : 1.5;
+              outImpacts.push({
+                x: res.x,
+                y: res.y,
+                z: res.z,
+                hitType: 'ally',
+                shellKind: s.shellKind,
+                targetId: ally.id,
+                hitArc: res.arc,
+                damage,
+                justDestroyed,
+              });
+              hitFriendly = true;
+              break;
+            }
+          }
+        }
+        if (hitFriendly) break;
       }
 
       // 2. Check obstacle collision (bunkers, walls, boulders)

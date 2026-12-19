@@ -22,6 +22,7 @@ import {
 import {
   CAMPAIGN_MISSIONS,
   CampaignProgress,
+  GRAND_BATTLE_MISSION,
   MissionId,
   MissionSpec,
   getMissionById,
@@ -61,8 +62,11 @@ function getInitialTankClass(): TankClassId {
 function getInitialMissionId(): MissionId {
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);
+    if (params.get('mode') === 'battle') {
+      return GRAND_BATTLE_MISSION.id;
+    }
     const m = Number(params.get('mission'));
-    if (m === 1 || m === 2 || m === 3 || m === 4) {
+    if (m === 1 || m === 2 || m === 3 || m === 4 || m === 5) {
       return m;
     }
   }
@@ -88,7 +92,30 @@ function createInitialEnemiesHud(mission: MissionSpec): EnemyHudInfo[] {
       id: s.id,
       label: s.label,
       unitType: s.unitType,
+      faction: 'enemy',
+      zone: s.zone,
       isHvt: Boolean(s.isHvt),
+      hp: maxHp,
+      maxHp,
+      destroyed: false,
+      aiMode: 'patrol',
+      telegraphing: false,
+      lastHitArc: null,
+      lastHitDamage: 0,
+      hitCalloutVisible: false,
+    };
+  });
+}
+
+function createInitialAlliesHud(mission: MissionSpec): EnemyHudInfo[] {
+  return (mission.allies ?? []).map((s) => {
+    const maxHp = s.maxHp ?? 115;
+    return {
+      id: s.id,
+      label: s.label,
+      unitType: 'tank',
+      faction: 'ally',
+      isHvt: false,
       hp: maxHp,
       maxHp,
       destroyed: false,
@@ -105,6 +132,13 @@ function createInitialHud(mission: MissionSpec, classSpec: ReturnType<typeof get
   const hvtSpawn = mission.hvtEnemyId
     ? mission.enemies.find((e) => e.id === mission.hvtEnemyId)
     : undefined;
+  const zoneTotals: [number, number, number] = [0, 0, 0];
+  for (const e of mission.enemies) {
+    if (e.zone === 1 || e.zone === 2 || e.zone === 3) {
+      zoneTotals[e.zone - 1]++;
+    }
+  }
+  const allies = createInitialAlliesHud(mission);
   return {
     missionId: mission.id,
     missionCode: mission.code,
@@ -146,6 +180,13 @@ function createInitialHud(mission: MissionSpec, classSpec: ReturnType<typeof get
     damageTaken: 0,
     gameOutcome: null,
     enemies: createInitialEnemiesHud(mission),
+    isGrandBattle: Boolean(mission.isGrandBattle),
+    alliesRemaining: allies.length,
+    alliesTotal: allies.length,
+    allies,
+    zoneRemaining: [zoneTotals[0], zoneTotals[1], zoneTotals[2]],
+    zoneTotals,
+    radarRange: mission.radarRange ?? 75,
   };
 }
 
@@ -263,6 +304,19 @@ export default function App() {
       );
       blipEl.setAttribute('data-clamped', b.clamped ? 'true' : 'false');
     }
+    for (let i = 0; i < radar.allyBlips.length; i++) {
+      const a = radar.allyBlips[i];
+      const blipEl = radarBlipRefs.current[a.id];
+      if (!blipEl) continue;
+      if (a.destroyed) {
+        blipEl.setAttribute('opacity', '0');
+        continue;
+      }
+      const px = 68 + a.nx * 46;
+      const py = 68 + a.ny * 46;
+      blipEl.setAttribute('opacity', a.clamped ? '0.88' : '1');
+      blipEl.setAttribute('transform', `translate(${px.toFixed(2)} ${py.toFixed(2)})`);
+    }
   }, []);
 
   useEffect(() => {
@@ -287,7 +341,7 @@ export default function App() {
         applyRadarFrame(lastRadarRef.current);
       }
     }
-  }, [phase, hud.enemies, applyEnemyProjections, applyRadarFrame]);
+  }, [phase, hud.enemies, hud.allies, applyEnemyProjections, applyRadarFrame]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -531,12 +585,17 @@ export default function App() {
               Four-operation armored campaign. Clear each sector to unlock the next — vary your vehicle class, exploit side/rear armor, and deploy smoke against enemy artillery.
             </p>
 
-            {/* Campaign Mission Selector */}
+            {/* Campaign Mission Selector + Grand Battle Mode */}
             <div className="mb-3.5">
-              <div className="font-display text-[11px] font-bold tracking-widest uppercase text-[#3b392e] mb-1.5">
-                Select Operation
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="font-display text-[11px] font-bold tracking-widest uppercase text-[#3b392e]">
+                  Campaign Operations
+                </span>
+                <span className="font-display text-[10px] font-bold tracking-widest uppercase text-[#3b4e57]">
+                  Or Large-Scale Skirmish
+                </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-2">
                 {CAMPAIGN_MISSIONS.map((mission) => {
                   const unlocked = isMissionUnlocked(campaignProgress, mission.id);
                   const completed = campaignProgress.completedIds.includes(mission.id);
@@ -593,6 +652,40 @@ export default function App() {
                   );
                 })}
               </div>
+
+              {/* Always-Unlocked Large-Scale Grand Battle Card */}
+              <button
+                type="button"
+                data-testid="grand-battle-card"
+                data-unlocked="true"
+                aria-pressed={selectedMissionId === GRAND_BATTLE_MISSION.id}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleSelectMission(GRAND_BATTLE_MISSION.id);
+                }}
+                className={`w-full text-left px-3.5 py-2 border transition-colors cursor-pointer flex items-center justify-between gap-3 flex-wrap ${
+                  selectedMissionId === GRAND_BATTLE_MISSION.id
+                    ? 'bg-[#1d282e]/95 border-[#6eb8e6] text-[#f4f8fa] shadow-[0_2px_0_#131b1f]'
+                    : 'bg-[#1e2629]/84 hover:bg-[#243137]/92 border-[#6eb8e6]/55 text-[#dce8ee]'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="font-display text-[11px] font-bold tracking-widest uppercase text-[#6eb8e6] px-1.5 py-0.5 bg-[#131b1f]/80 border border-[#6eb8e6]/45">
+                    {GRAND_BATTLE_MISSION.code}
+                  </span>
+                  <div>
+                    <div className="font-display text-xs font-bold tracking-wider uppercase text-[#f6f1e4]">
+                      Grand Battle · {GRAND_BATTLE_MISSION.name}
+                    </div>
+                    <div className="text-[11px] text-[#bfd0d8] leading-tight">
+                      Expanded 390m theater · 14 hostiles across 3 zones · 3 AI allied tanks
+                    </div>
+                  </div>
+                </div>
+                <span className="font-display text-[10px] font-bold tracking-widest uppercase text-[#6eb8e6]">
+                  {selectedMissionId === GRAND_BATTLE_MISSION.id ? 'Selected' : 'Skirmish Ready'}
+                </span>
+              </button>
             </div>
 
             {/* Tank Class Selector */}
@@ -738,14 +831,20 @@ export default function App() {
               </div>
               <div className="bg-[#181a14] border border-[#96896b]/35 px-3 py-2">
                 <div className="font-display text-[10px] tracking-widest uppercase text-[#a5997d]">
-                  Priority
+                  {activeMission.isGrandBattle ? 'Allies' : 'Priority'}
                 </div>
-                <div className="font-display text-sm font-bold text-[#e6b85c] truncate">
-                  {missionHvt
-                    ? missionHvt.label
-                    : activeMission.holdZone
-                      ? `${activeMission.holdZone.durationSec}s Hold`
-                      : 'Sweep All'}
+                <div
+                  className={`font-display text-sm font-bold truncate ${
+                    activeMission.isGrandBattle ? 'text-[#6eb8e6]' : 'text-[#e6b85c]'
+                  }`}
+                >
+                  {activeMission.isGrandBattle
+                    ? `${activeMission.allies?.length ?? 0} Allied Tanks`
+                    : missionHvt
+                      ? missionHvt.label
+                      : activeMission.holdZone
+                        ? `${activeMission.holdZone.durationSec}s Hold`
+                        : 'Sweep All'}
                 </div>
               </div>
               <div className="bg-[#181a14] border border-[#96896b]/35 px-3 py-2">
@@ -909,6 +1008,44 @@ export default function App() {
                 </div>
               );
             })}
+            {/* World-Projected Allied Tank Health Bars */}
+            {hud.allies.map((ally) => {
+              const hpPct = Math.max(
+                0,
+                Math.min(100, (ally.hp / Math.max(1, ally.maxHp)) * 100),
+              );
+              return (
+                <div
+                  key={ally.id}
+                  ref={(el) => {
+                    enemyHudRefs.current[ally.id] = el;
+                  }}
+                  data-testid={`ally-hud-${ally.id}`}
+                  data-faction="ally"
+                  data-hp={ally.hp}
+                  data-destroyed={ally.destroyed ? 'true' : 'false'}
+                  className="absolute left-0 top-0 flex flex-col items-center will-change-transform"
+                  style={{ opacity: 0 }}
+                >
+                  <div className="w-36 px-2 py-1 bg-[#182226]/86 border border-[#6eb8e6]/75 text-[#e6f3fa]">
+                    <div className="flex items-center justify-between gap-1.5 mb-0.5">
+                      <span className="font-display text-[9px] font-bold tracking-widest uppercase text-[#8fd0f5] truncate">
+                        {ally.label}
+                      </span>
+                      <span className="font-display text-[9px] font-bold tabular-nums text-[#d6eaf5]">
+                        {ally.destroyed ? 'KO' : `${ally.hp}/${ally.maxHp}`}
+                      </span>
+                    </div>
+                    <div className="relative w-full h-1 bg-[#0e1518] overflow-hidden">
+                      <div
+                        className="h-full bg-[#6eb8e6] transition-[width] duration-150"
+                        style={{ width: `${ally.destroyed ? 0 : hpPct}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           {/* Center Reticle — visible in both Chase and Gunner Sight camera modes */}
@@ -1061,7 +1198,43 @@ export default function App() {
                     </div>
                   )}
 
-                  {hud.objectiveType === 'destroy_all' && (
+                  {hud.objectiveType === 'destroy_all' && hud.isGrandBattle && (
+                    <div data-testid="grand-battle-hud">
+                      <div className="flex items-center justify-between gap-3 mb-1.5">
+                        <span
+                          className="font-display text-xs font-bold tracking-wider uppercase text-[#6eb8e6]"
+                          data-testid="allies-status"
+                        >
+                          Allies {hud.alliesRemaining} / {hud.alliesTotal}
+                        </span>
+                        <span className="font-display text-xs font-bold tabular-nums text-[#e6b85c]">
+                          {hud.enemiesRemaining} Hostiles Left
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5 text-[10px] font-display tabular-nums">
+                        {([0, 1, 2] as const).map((zIdx) => {
+                          const rem = hud.zoneRemaining[zIdx];
+                          const tot = hud.zoneTotals[zIdx];
+                          const cleared = tot > 0 && rem === 0;
+                          return (
+                            <div
+                              key={zIdx}
+                              data-testid={`zone-status-${zIdx + 1}`}
+                              className={`px-2 py-0.5 border text-center uppercase tracking-wider ${
+                                cleared
+                                  ? 'bg-[#2a3322]/90 border-[#7da052]/70 text-[#9ec26f]'
+                                  : 'bg-[#181a14]/90 border-[#96896b]/45 text-[#e6d9bf]'
+                              }`}
+                            >
+                              Z{zIdx + 1}: {rem}/{tot}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {hud.objectiveType === 'destroy_all' && !hud.isGrandBattle && (
                     <div
                       className="flex items-center justify-between gap-3"
                       data-testid="hostiles-panel"
@@ -1391,7 +1564,34 @@ export default function App() {
                         </g>
                       );
                     })}
+                    {/* Relative Allied Tank Blips */}
+                    {hud.allies.map((ally) => (
+                      <g
+                        key={ally.id}
+                        ref={(el) => {
+                          radarBlipRefs.current[ally.id] = el;
+                        }}
+                        data-testid={`radar-ally-blip-${ally.id}`}
+                        data-faction="ally"
+                        opacity={ally.destroyed ? 0 : 1}
+                      >
+                        <rect
+                          x="-2.8"
+                          y="-2.8"
+                          width="5.6"
+                          height="5.6"
+                          fill="#6eb8e6"
+                          stroke="#141611"
+                          strokeWidth="1"
+                        />
+                      </g>
+                    ))}
                   </svg>
+                  {hud.isGrandBattle && (
+                    <span className="absolute right-1.5 bottom-1 font-display text-[9px] font-bold tracking-wider text-[#b5aa93] pointer-events-none">
+                      {hud.radarRange}m
+                    </span>
+                  )}
                 </div>
 
                 {/* Right Stack: Health (Armor), Main Gun Reload & Driving Telemetry */}
@@ -1704,17 +1904,23 @@ export default function App() {
               className="font-display text-3xl font-bold tracking-wider uppercase mt-1 mb-2"
             >
               {hud.gameOutcome === 'victory'
-                ? nextMission
-                  ? 'Mission Complete'
-                  : 'Campaign Complete'
+                ? hud.isGrandBattle
+                  ? 'Battlefield Secured'
+                  : nextMission
+                    ? 'Mission Complete'
+                    : 'Campaign Complete'
                 : 'Mission Failed'}
             </h2>
             <p className="text-sm text-[#c7b896] mb-5">
               {hud.gameOutcome === 'victory'
-                ? nextMission
-                  ? `Objective achieved. ${nextMission.code} (${nextMission.name}) is now unlocked.`
-                  : 'All four operations secured across the theater. Campaign complete.'
-                : 'Your tank hull was breached. Retry this mission — your campaign unlocks are preserved.'}
+                ? hud.isGrandBattle
+                  ? `All ${hud.enemiesTotal} hostiles eliminated across all three zones with ${hud.alliesRemaining}/${hud.alliesTotal} allies standing.`
+                  : nextMission
+                    ? `Objective achieved. ${nextMission.code} (${nextMission.name}) is now unlocked.`
+                    : 'All four operations secured across the theater. Campaign complete.'
+                : hud.isGrandBattle
+                  ? 'Your tank hull was breached during the assault. Retry or return to the menu.'
+                  : 'Your tank hull was breached. Retry this mission — your campaign unlocks are preserved.'}
             </p>
 
             <div className="grid grid-cols-3 gap-2 mb-6">
@@ -1747,7 +1953,7 @@ export default function App() {
             <div className="flex flex-col gap-2.5">
               {hud.gameOutcome === 'victory' ? (
                 <>
-                  {nextMission ? (
+                  {!hud.isGrandBattle && nextMission ? (
                     <button
                       type="button"
                       data-start="true"
@@ -1756,6 +1962,16 @@ export default function App() {
                       className="w-full py-2.5 px-4 bg-[#53603c] hover:bg-[#627147] text-[#f6f1e4] font-display font-semibold text-sm tracking-wider uppercase border border-[#2c331f] cursor-pointer transition-colors"
                     >
                       Next Mission · {nextMission.code}
+                    </button>
+                  ) : hud.isGrandBattle ? (
+                    <button
+                      type="button"
+                      data-start="true"
+                      data-testid="restart-btn"
+                      onClick={handleReset}
+                      className="w-full py-2.5 px-4 bg-[#53603c] hover:bg-[#627147] text-[#f6f1e4] font-display font-semibold text-sm tracking-wider uppercase border border-[#2c331f] cursor-pointer transition-colors"
+                    >
+                      Play Again
                     </button>
                   ) : (
                     <button
@@ -1768,14 +1984,16 @@ export default function App() {
                       Replay Campaign
                     </button>
                   )}
-                  <button
-                    type="button"
-                    data-testid="restart-btn"
-                    onClick={handleReset}
-                    className="w-full py-2.5 px-4 bg-[#34372c] hover:bg-[#414537] text-[#f3ecdc] font-display font-semibold text-sm tracking-wider uppercase border border-[#96896b]/40 cursor-pointer transition-colors"
-                  >
-                    Replay Mission
-                  </button>
+                  {!hud.isGrandBattle && (
+                    <button
+                      type="button"
+                      data-testid="restart-btn"
+                      onClick={handleReset}
+                      className="w-full py-2.5 px-4 bg-[#34372c] hover:bg-[#414537] text-[#f3ecdc] font-display font-semibold text-sm tracking-wider uppercase border border-[#96896b]/40 cursor-pointer transition-colors"
+                    >
+                      Replay Mission
+                    </button>
+                  )}
                 </>
               ) : (
                 <button

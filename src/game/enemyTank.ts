@@ -45,28 +45,43 @@ function createEnemyShadowTexture(): THREE.CanvasTexture {
  * Styled in desert tan-ochre + umber + crimson-orange recognition trim to contrast with the
  * player's olive tank and clearly telegraph Front / Side / Rear armor arcs.
  */
-export function buildEnemyTankRig(tiltSign = 1, isHvt = false): EnemyTankRig {
+export function buildEnemyTankRig(
+  tiltSign = 1,
+  isHvt = false,
+  faction: 'enemy' | 'ally' = 'enemy',
+): EnemyTankRig {
+  const isAlly = faction === 'ally';
   const root = new THREE.Group();
-  root.name = isHvt ? 'enemy-hvt-tank-root' : 'enemy-tank-root';
+  root.name = isAlly
+    ? 'ally-tank-root'
+    : isHvt
+      ? 'enemy-hvt-tank-root'
+      : 'enemy-tank-root';
 
   const chassisGroup = new THREE.Group();
-  chassisGroup.name = 'enemy-tank-chassis';
+  chassisGroup.name = isAlly ? 'ally-tank-chassis' : 'enemy-tank-chassis';
   root.add(chassisGroup);
 
   const turretGroup = new THREE.Group();
-  turretGroup.name = 'enemy-tank-turret';
+  turretGroup.name = isAlly ? 'ally-tank-turret' : 'enemy-tank-turret';
   turretGroup.position.set(0, 0, -0.05);
   chassisGroup.add(turretGroup);
 
   const disposables: Array<{ dispose: () => void }> = [];
   const wheels: THREE.Mesh[] = [];
 
-  const hullBaseHex = new THREE.Color(isHvt ? '#4c463e' : '#8d6e4e');
-  const trimBaseHex = new THREE.Color(isHvt ? '#2e2b26' : '#6b4c35');
-  const insigniaBaseHex = new THREE.Color(isHvt ? '#e6b85c' : '#c75428');
+  const hullBaseHex = new THREE.Color(
+    isAlly ? '#4c6770' : isHvt ? '#4c463e' : '#8d6e4e',
+  );
+  const trimBaseHex = new THREE.Color(
+    isAlly ? '#2e4147' : isHvt ? '#2e2b26' : '#6b4c35',
+  );
+  const insigniaBaseHex = new THREE.Color(
+    isAlly ? '#6eb8e6' : isHvt ? '#e6b85c' : '#c75428',
+  );
   const gunmetalBaseHex = new THREE.Color('#343531');
   const charredColor = new THREE.Color('#252320');
-  const hitFlashColor = new THREE.Color('#ff6e24');
+  const hitFlashColor = new THREE.Color(isAlly ? '#9be0ff' : '#ff6e24');
 
   const hullMat = new THREE.MeshStandardMaterial({
     color: hullBaseHex,
