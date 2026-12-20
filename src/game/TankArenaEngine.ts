@@ -582,7 +582,10 @@ export class TankArenaEngine {
     this.onContextMenuBound = (e: MouseEvent) => e.preventDefault();
     this.onBlurBound = this.clearHeldInputs.bind(this);
     this.onVisibilityBound = () => {
-      if (document.hidden) this.clearHeldInputs();
+      if (document.hidden) {
+        this.clearHeldInputs();
+        tankSound.updateEngine(0, 0.05, false);
+      }
     };
     this.onContextLostBound = (e: Event) => {
       e.preventDefault();
@@ -722,6 +725,8 @@ export class TankArenaEngine {
       this.emitTargetProjections();
       this.emitRadarFrame();
       this.lastTimestamp = performance.now();
+    } else {
+      tankSound.updateEngine(0, 0.05, false);
     }
     this.callbacks.onPhaseChange(next);
   }
@@ -1505,6 +1510,7 @@ export class TankArenaEngine {
           this.elapsedSec += frameDt;
         }
         const input = this.readControls();
+        tankSound.updateEngine(input.throttle, frameDt, !this.tankState.destroyed);
         const subSlices = Math.max(1, Math.ceil(frameDt / 0.045));
         const sliceDt = frameDt / subSlices;
 
@@ -2105,6 +2111,7 @@ export class TankArenaEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
+    tankSound.stopEngine();
     this.env.dispose();
     this.tankRig.dispose();
     for (const rig of this.enemyRigs) {

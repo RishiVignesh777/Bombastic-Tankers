@@ -6,6 +6,7 @@ import {
   groundNormalAt,
   craterMaskAt,
 } from './terrain';
+import { computeEngineTargets } from './sound';
 import {
   ARMOR_PARAMS,
   ARTILLERY_PARAMS,
@@ -795,5 +796,20 @@ test('destructible cover chips down under shells, shares HP across wall segments
   assert.equal(damageObstacle(obstacles, 0, 40).damaged, false);
   const indestructible: ObstacleCollider[] = [{ x: 0, z: 0, radius: 2 }];
   assert.equal(damageObstacle(indestructible, 0, 40).damaged, false);
+});
+
+test('computeEngineTargets scales pitch, harmonic, filter cutoff, and volume smoothly with throttle load', () => {
+  const idle = computeEngineTargets(0, false);
+  const half = computeEngineTargets(0.5, false);
+  const full = computeEngineTargets(1, false);
+  const rev = computeEngineTargets(1, true);
+
+  assert.ok(idle.frequencyHz < half.frequencyHz && half.frequencyHz < full.frequencyHz);
+  assert.ok(idle.harmonicHz < half.harmonicHz && half.harmonicHz < full.harmonicHz);
+  assert.ok(idle.filterHz < half.filterHz && half.filterHz < full.filterHz);
+  assert.ok(idle.gain < half.gain && half.gain < full.gain);
+  assert.ok(rev.frequencyHz < full.frequencyHz && rev.gain === full.gain);
+  assert.deepEqual(computeEngineTargets(-2, false), idle);
+  assert.deepEqual(computeEngineTargets(3, false), full);
 });
 

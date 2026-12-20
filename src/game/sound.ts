@@ -4,9 +4,36 @@ import { ArmorArc } from './physics';
  * Procedural Web Audio synthesizer for cannon report, breech reload clank,
  * armor hits, and target destruction. Zero external audio asset dependencies.
  */
+export interface EngineAudioTargets {
+  frequencyHz: number;
+  harmonicHz: number;
+  filterHz: number;
+  gain: number;
+}
+
+/**
+ * Computes target pitch and volume for the player tank engine from throttle load (0..1).
+ */
+export function computeEngineTargets(load: number, reverse = false): EngineAudioTargets {
+  const clamped = Math.max(0, Math.min(1, load));
+  const pitchScale = reverse ? 0.88 : 1;
+  return {
+    frequencyHz: (34 + clamped * 44) * pitchScale,
+    harmonicHz: (68 + clamped * 84) * pitchScale,
+    filterHz: 115 + clamped * 205,
+    gain: 0.042 + clamped * 0.098,
+  };
+}
+
 class TankSoundEngine {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private engineOsc: OscillatorNode | null = null;
+  private engineSubOsc: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
+  private engineGain: GainNode | null = null;
+  private engineLoad = 0;
+  private engineRunning = false;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -359,6 +386,131 @@ class TankSoundEngine {
       osc.start(now);
       osc.stop(now + 0.48);
     }
+  }
+
+  private ensureEngineNodes(ctx: AudioContext): boolean {
+    if (this.engineRunning && this.engineOsc && this.engineSubOsc && this.engineFilter && this.engineGain) {
+      return true;
+    }
+    try {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 34;
+
+      const subOsc = ctx.createOscillator();
+      subOsc.type = 'triangle';
+      subOsc.frequency.value = 68;
+
+      const subGain = ctx.createGain();
+      subGain.gain.value = 0.55;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 115;
+      filter.Q.value = 1.4;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+
+      osc.connect(filter);
+      subOsc.connect(subGain);
+      subGain.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start();
+      subOsc.start();
+
+      this.engineOsc = osc;
+      this.engineSubOsc = subOsc;
+      this.engineFilter = filter;
+      this.engineGain = gain;
+      this.engineRunning = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Updates the continuous player tank engine loop based on throttle (-1..1).
+   * Pitch and volume ramp smoothly up the longer/harder W or S is held and
+   * settle back to a quiet idle when released.
+   */
+  public updateEngine(throttle: number, dt: number, active: boolean): void {
+    if (!active) {
+      this.engineLoad = Math.max(0, this.engineLoad - dt * 2.2);
+      if (this.engineRunning && this.ctx && this.engineGain) {
+        this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+      }
+      return;
+    }
+
+    const absThrottle = Math.min(1, Math.abs(throttle));
+    if (!this.engineRunning) {
+      if (absThrottle > 0) {
+        const ctx = this.ensureContext();
+        if (!ctx || !this.ensureEngineNodes(ctx)) return;
+      } else if (this.ctx && this.ctx.state === 'running') {
+        if (!this.ensureEngineNodes(this.ctx)) return;
+      } else {
+        return;
+      }
+    }
+
+    if (!this.ctx || !this.engineOsc || !this.engineSubOsc || !this.engineFilter || !this.engineGain) {
+      return;
+    }
+
+    const safeDt = Math.min(Math.max(dt, 0), 0.1);
+    const rate = absThrottle > this.engineLoad ? 1.55 : 1.9;
+    this.engineLoad += (absThrottle - this.engineLoad) * Math.min(1, safeDt * rate);
+
+    const targets = computeEngineTargets(this.engineLoad, throttle < 0);
+    const now = this.ctx.currentTime;
+    this.engineOsc.frequency.setTargetAtTime(targets.frequencyHz, now, 0.06);
+    this.engineSubOsc.frequency.setTargetAtTime(targets.harmonicHz, now, 0.06);
+    this.engineFilter.frequency.setTargetAtTime(targets.filterHz, now, 0.06);
+    this.engineGain.gain.setTargetAtTime(targets.gain, now, 0.07);
+  }
+
+  public stopEngine(): void {
+    this.engineLoad = 0;
+    if (this.engineOsc) {
+      try {
+        this.engineOsc.stop();
+        this.engineOsc.disconnect();
+      } catch {
+        // ignore
+      }
+      this.engineOsc = null;
+    }
+    if (this.engineSubOsc) {
+      try {
+        this.engineSubOsc.stop();
+        this.engineSubOsc.disconnect();
+      } catch {
+        // ignore
+      }
+      this.engineSubOsc = null;
+    }
+    if (this.engineFilter) {
+      try {
+        this.engineFilter.disconnect();
+      } catch {
+        // ignore
+      }
+      this.engineFilter = null;
+    }
+    if (this.engineGain) {
+      try {
+        this.engineGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.engineGain = null;
+    }
+    this.engineRunning = false;
   }
 }
 
