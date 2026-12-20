@@ -1726,7 +1726,9 @@ export class TankArenaEngine {
                     hitEnemy.z,
                   );
                 }
-                tankSound.playTargetDestroy();
+                tankSound.playTargetDestroy(
+                  Math.min(1, 52 / Math.max(24, Math.hypot(impact.x - this.tankState.x, impact.z - this.tankState.z))),
+                );
                 this.hitstopTimer = 0.04;
                 this.cameraTrauma = Math.min(1.0, this.cameraTrauma + 0.55);
               }
@@ -1744,7 +1746,9 @@ export class TankArenaEngine {
                     hitAlly.z,
                   );
                 }
-                tankSound.playTargetDestroy();
+                tankSound.playTargetDestroy(
+                  Math.min(1, 52 / Math.max(24, Math.hypot(impact.x - this.tankState.x, impact.z - this.tankState.z))),
+                );
               }
             } else if (impact.hitType === 'player' && impact.hitArc) {
               combatStateChanged = true;
@@ -1761,7 +1765,7 @@ export class TankArenaEngine {
                   this.tankState.y,
                   this.tankState.z,
                 );
-                tankSound.playTargetDestroy();
+                tankSound.playTargetDestroy(1);
                 this.hitstopTimer = 0.05;
               }
             } else if (impact.hitType === 'obstacle' && impact.coverId) {
@@ -1777,8 +1781,10 @@ export class TankArenaEngine {
               );
               if (impact.coverDestroyed) {
                 this.effectsPool.spawnDestroyBurst(impact.x, impact.y, impact.z);
+                tankSound.playTargetDestroy(
+                  Math.min(0.92, 46 / Math.max(22, distToPlayer)),
+                );
                 if (distToPlayer < 95) {
-                  tankSound.playCoverHit(true);
                   this.cameraTrauma = Math.min(1.0, this.cameraTrauma + 0.24);
                 }
               } else if (!impact.isSplash && distToPlayer < 75) {

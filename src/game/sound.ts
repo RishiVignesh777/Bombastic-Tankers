@@ -85,7 +85,7 @@ class TankSoundEngine {
 
   private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
     if (this.noiseBuffer) return this.noiseBuffer;
-    const len = Math.floor(ctx.sampleRate * 0.6);
+    const len = Math.floor(ctx.sampleRate * 1.0);
     const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < len; i++) {
@@ -184,37 +184,62 @@ class TankSoundEngine {
     osc.stop(now + 0.19);
   }
 
-  public playTargetDestroy(): void {
+  public playTargetDestroy(distanceScale = 1): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const vol = Math.max(0.28, Math.min(1, distanceScale));
+    const noiseBuf = this.getNoiseBuffer(ctx);
 
+    // 1. Sharp shockwave snap
+    const snap = ctx.createBufferSource();
+    snap.buffer = noiseBuf;
+    const snapFilter = ctx.createBiquadFilter();
+    snapFilter.type = 'bandpass';
+    snapFilter.frequency.setValueAtTime(1150, now);
+    snapFilter.Q.value = 0.7;
+    const snapGain = ctx.createGain();
+    snapGain.gain.setValueAtTime(0.34 * vol, now);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    snap.connect(snapFilter);
+    snapFilter.connect(snapGain);
+    snapGain.connect(ctx.destination);
+    snap.start(now);
+    snap.stop(now + 0.16);
+
+    // 2. Deep sub-bass detonation drop
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.exponentialRampToValueAtTime(28, now + 0.45);
-    oscGain.gain.setValueAtTime(0.28, now);
-    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
-    osc.connect(oscGain);
+    osc.frequency.setValueAtTime(128, now);
+    osc.frequency.exponentialRampToValueAtTime(24, now + 0.58);
+    oscGain.gain.setValueAtTime(0.32 * vol, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+    const oscFilter = ctx.createBiquadFilter();
+    oscFilter.type = 'lowpass';
+    oscFilter.frequency.setValueAtTime(420, now);
+    oscFilter.frequency.exponentialRampToValueAtTime(80, now + 0.58);
+    osc.connect(oscFilter);
+    oscFilter.connect(oscGain);
     oscGain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.5);
+    osc.stop(now + 0.64);
 
+    // 3. Roaring debris & concussion tail
     const noise = ctx.createBufferSource();
-    noise.buffer = this.getNoiseBuffer(ctx);
+    noise.buffer = noiseBuf;
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1400, now);
-    filter.frequency.exponentialRampToValueAtTime(140, now + 0.55);
+    filter.frequency.setValueAtTime(1650, now);
+    filter.frequency.exponentialRampToValueAtTime(95, now + 0.88);
     const noiseGain = ctx.createGain();
-    noiseGain.gain.setValueAtTime(0.32, now);
-    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+    noiseGain.gain.setValueAtTime(0.36 * vol, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.92);
     noise.connect(filter);
     filter.connect(noiseGain);
     noiseGain.connect(ctx.destination);
     noise.start(now);
-    noise.stop(now + 0.58);
+    noise.stop(now + 0.96);
   }
 
   public playEnemyFire(distance = 28): void {
