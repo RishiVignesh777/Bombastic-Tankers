@@ -585,6 +585,7 @@ export class TankArenaEngine {
       if (document.hidden) {
         this.clearHeldInputs();
         tankSound.updateEngine(0, 0.05, false);
+        tankSound.updateTurretHum(0, false);
       }
     };
     this.onContextLostBound = (e: Event) => {
@@ -727,6 +728,7 @@ export class TankArenaEngine {
       this.lastTimestamp = performance.now();
     } else {
       tankSound.updateEngine(0, 0.05, false);
+      tankSound.updateTurretHum(0, false);
     }
     this.callbacks.onPhaseChange(next);
   }
@@ -1516,6 +1518,7 @@ export class TankArenaEngine {
 
         let combatStateChanged = false;
         const classSpec = getTankClassSpec(this.tankState.tankClass);
+        const prevTurretYaw = this.tankState.turretWorldYaw;
         for (let s = 0; s < subSlices; s++) {
           this.syncPlayerDrivingObstacles();
           stepTankPhysics(
@@ -1792,6 +1795,12 @@ export class TankArenaEngine {
             }
           }
         }
+
+        const turretAngSpeed =
+          frameDt > 0
+            ? Math.abs(normalizeAngle(this.tankState.turretWorldYaw - prevTurretYaw)) / frameDt
+            : 0;
+        tankSound.updateTurretHum(turretAngSpeed, !this.tankState.destroyed);
 
         // Update player hit flash & callout timers
         if (this.tankState.hitFlashTimer > 0) {
@@ -2112,6 +2121,7 @@ export class TankArenaEngine {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
     tankSound.stopEngine();
+    tankSound.stopTurretHum();
     this.env.dispose();
     this.tankRig.dispose();
     for (const rig of this.enemyRigs) {

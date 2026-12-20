@@ -25,6 +25,30 @@ export function computeEngineTargets(load: number, reverse = false): EngineAudio
   };
 }
 
+export interface TurretHumTargets {
+  rotating: boolean;
+  frequencyHz: number;
+  gain: number;
+}
+
+const TURRET_HUM_DEADBAND_RAD_S = 0.045;
+
+/**
+ * Computes target pitch and volume for the turret-rotation hum from yaw angular speed (rad/s).
+ */
+export function computeTurretHumTargets(angularSpeedRadPerSec: number): TurretHumTargets {
+  const speed = Math.max(0, angularSpeedRadPerSec);
+  if (speed <= TURRET_HUM_DEADBAND_RAD_S) {
+    return { rotating: false, frequencyHz: 98, gain: 0 };
+  }
+  const norm = Math.min(1, (speed - TURRET_HUM_DEADBAND_RAD_S) / 1.4);
+  return {
+    rotating: true,
+    frequencyHz: 98 + norm * 36,
+    gain: 0.022 + norm * 0.036,
+  };
+}
+
 class TankSoundEngine {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -34,6 +58,11 @@ class TankSoundEngine {
   private engineGain: GainNode | null = null;
   private engineLoad = 0;
   private engineRunning = false;
+  private turretOsc: OscillatorNode | null = null;
+  private turretSubOsc: OscillatorNode | null = null;
+  private turretFilter: BiquadFilterNode | null = null;
+  private turretGain: GainNode | null = null;
+  private turretRunning = false;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -511,6 +540,119 @@ class TankSoundEngine {
       this.engineGain = null;
     }
     this.engineRunning = false;
+  }
+
+  private ensureTurretNodes(ctx: AudioContext): boolean {
+    if (this.turretRunning && this.turretOsc && this.turretSubOsc && this.turretFilter && this.turretGain) {
+      return true;
+    }
+    try {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.value = 98;
+
+      const subOsc = ctx.createOscillator();
+      subOsc.type = 'sine';
+      subOsc.frequency.value = 196;
+
+      const subGain = ctx.createGain();
+      subGain.gain.value = 0.28;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 260;
+      filter.Q.value = 2.0;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+
+      osc.connect(filter);
+      subOsc.connect(subGain);
+      subGain.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start();
+      subOsc.start();
+
+      this.turretOsc = osc;
+      this.turretSubOsc = subOsc;
+      this.turretFilter = filter;
+      this.turretGain = gain;
+      this.turretRunning = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Plays a subtle electric-hydraulic hum while the turret actively rotates to track
+   * the mouse, and fades cleanly to silence when stationary or inactive.
+   */
+  public updateTurretHum(angularSpeedRadPerSec: number, active: boolean): void {
+    const targets = active
+      ? computeTurretHumTargets(angularSpeedRadPerSec)
+      : { rotating: false, frequencyHz: 98, gain: 0 };
+
+    if (!targets.rotating) {
+      if (this.turretRunning && this.ctx && this.turretGain) {
+        this.turretGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
+      }
+      return;
+    }
+
+    if (!this.turretRunning) {
+      const ctx = this.ensureContext();
+      if (!ctx || !this.ensureTurretNodes(ctx)) return;
+    }
+
+    if (!this.ctx || !this.turretOsc || !this.turretSubOsc || !this.turretGain) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    this.turretOsc.frequency.setTargetAtTime(targets.frequencyHz, now, 0.04);
+    this.turretSubOsc.frequency.setTargetAtTime(targets.frequencyHz * 2, now, 0.04);
+    this.turretGain.gain.setTargetAtTime(targets.gain, now, 0.04);
+  }
+
+  public stopTurretHum(): void {
+    if (this.turretOsc) {
+      try {
+        this.turretOsc.stop();
+        this.turretOsc.disconnect();
+      } catch {
+        // ignore
+      }
+      this.turretOsc = null;
+    }
+    if (this.turretSubOsc) {
+      try {
+        this.turretSubOsc.stop();
+        this.turretSubOsc.disconnect();
+      } catch {
+        // ignore
+      }
+      this.turretSubOsc = null;
+    }
+    if (this.turretFilter) {
+      try {
+        this.turretFilter.disconnect();
+      } catch {
+        // ignore
+      }
+      this.turretFilter = null;
+    }
+    if (this.turretGain) {
+      try {
+        this.turretGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.turretGain = null;
+    }
+    this.turretRunning = false;
   }
 }
 

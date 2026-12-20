@@ -6,7 +6,7 @@ import {
   groundNormalAt,
   craterMaskAt,
 } from './terrain';
-import { computeEngineTargets } from './sound';
+import { computeEngineTargets, computeTurretHumTargets } from './sound';
 import {
   ARMOR_PARAMS,
   ARTILLERY_PARAMS,
@@ -811,5 +811,21 @@ test('computeEngineTargets scales pitch, harmonic, filter cutoff, and volume smo
   assert.ok(rev.frequencyHz < full.frequencyHz && rev.gain === full.gain);
   assert.deepEqual(computeEngineTargets(-2, false), idle);
   assert.deepEqual(computeEngineTargets(3, false), full);
+});
+
+test('computeTurretHumTargets stays silent when stationary and scales hum with rotation speed', () => {
+  const still = computeTurretHumTargets(0);
+  const micro = computeTurretHumTargets(0.02);
+  const slow = computeTurretHumTargets(0.35);
+  const fast = computeTurretHumTargets(1.6);
+
+  assert.equal(still.rotating, false);
+  assert.equal(still.gain, 0);
+  assert.equal(micro.rotating, false);
+  assert.equal(micro.gain, 0);
+  assert.equal(slow.rotating, true);
+  assert.equal(fast.rotating, true);
+  assert.ok(slow.frequencyHz < fast.frequencyHz);
+  assert.ok(slow.gain < fast.gain);
 });
 
