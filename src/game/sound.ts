@@ -164,24 +164,37 @@ class TankSoundEngine {
     osc.stop(now + 0.08);
   }
 
-  public playTargetHit(arc: ArmorArc): void {
+  public playTargetHit(arc: ArmorArc, distanceScale = 1): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const vol = Math.max(0.25, Math.min(1, distanceScale));
 
-    const osc = ctx.createOscillator();
+    // Soft, short metallic "clink" (two tight high-frequency partials)
+    const baseFreq = arc === 'front' ? 1480 : arc === 'side' ? 1180 : 960;
+    const peak = (arc === 'rear' ? 0.11 : 0.085) * vol;
+
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = arc === 'front' ? 'triangle' : 'sawtooth';
-    const startFreq = arc === 'front' ? 540 : arc === 'side' ? 320 : 210;
-    const endFreq = arc === 'front' ? 290 : arc === 'side' ? 110 : 62;
-    osc.frequency.setValueAtTime(startFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.16);
-    gain.gain.setValueAtTime(arc === 'rear' ? 0.22 : 0.16, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-    osc.connect(gain);
+    osc1.type = 'triangle';
+    osc2.type = 'sine';
+    osc1.frequency.setValueAtTime(baseFreq, now);
+    osc1.frequency.exponentialRampToValueAtTime(baseFreq * 0.82, now + 0.075);
+    osc2.frequency.setValueAtTime(baseFreq * 1.62, now);
+    osc2.frequency.exponentialRampToValueAtTime(baseFreq * 1.38, now + 0.065);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+    osc1.connect(gain);
+    osc2.connect(gain);
     gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.19);
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 0.095);
+    osc2.stop(now + 0.095);
   }
 
   public playTargetDestroy(distanceScale = 1): void {

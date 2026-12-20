@@ -1709,7 +1709,6 @@ export class TankArenaEngine {
             }
             if (impact.hitType === 'enemy' && impact.hitArc) {
               combatStateChanged = true;
-              tankSound.playTargetHit(impact.hitArc);
               this.cameraTrauma = Math.min(
                 1.0,
                 this.cameraTrauma + (impact.hitArc === 'rear' ? 0.34 : 0.2),
@@ -1731,6 +1730,11 @@ export class TankArenaEngine {
                 );
                 this.hitstopTimer = 0.04;
                 this.cameraTrauma = Math.min(1.0, this.cameraTrauma + 0.55);
+              } else {
+                tankSound.playTargetHit(
+                  impact.hitArc,
+                  Math.min(1, 52 / Math.max(24, Math.hypot(impact.x - this.tankState.x, impact.z - this.tankState.z))),
+                );
               }
             } else if (impact.hitType === 'ally' && impact.hitArc) {
               combatStateChanged = true;
@@ -1747,6 +1751,11 @@ export class TankArenaEngine {
                   );
                 }
                 tankSound.playTargetDestroy(
+                  Math.min(1, 52 / Math.max(24, Math.hypot(impact.x - this.tankState.x, impact.z - this.tankState.z))),
+                );
+              } else {
+                tankSound.playTargetHit(
+                  impact.hitArc,
                   Math.min(1, 52 / Math.max(24, Math.hypot(impact.x - this.tankState.x, impact.z - this.tankState.z))),
                 );
               }
@@ -1767,6 +1776,8 @@ export class TankArenaEngine {
                 );
                 tankSound.playTargetDestroy(1);
                 this.hitstopTimer = 0.05;
+              } else {
+                tankSound.playTargetHit(impact.hitArc, 1);
               }
             } else if (impact.hitType === 'obstacle' && impact.coverId) {
               this.env.onCoverImpact(
