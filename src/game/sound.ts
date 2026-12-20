@@ -99,35 +99,51 @@ class TankSoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const noiseBuf = this.getNoiseBuffer(ctx);
 
-    // Low-end cannon thump
+    // Sharp muzzle crack transient (snappy high-frequency attack)
+    const crack = ctx.createBufferSource();
+    crack.buffer = noiseBuf;
+    const crackFilter = ctx.createBiquadFilter();
+    crackFilter.type = 'highpass';
+    crackFilter.frequency.setValueAtTime(1750, now);
+    const crackGain = ctx.createGain();
+    crackGain.gain.setValueAtTime(0.38, now);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    crack.connect(crackFilter);
+    crackFilter.connect(crackGain);
+    crackGain.connect(ctx.destination);
+    crack.start(now);
+    crack.stop(now + 0.085);
+
+    // Low-end breech / recoil thump
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(118, now);
-    osc.frequency.exponentialRampToValueAtTime(30, now + 0.28);
-    oscGain.gain.setValueAtTime(0.32, now);
-    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    osc.frequency.setValueAtTime(155, now);
+    osc.frequency.exponentialRampToValueAtTime(28, now + 0.22);
+    oscGain.gain.setValueAtTime(0.38, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
     osc.connect(oscGain);
     oscGain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.34);
+    osc.stop(now + 0.3);
 
-    // Filtered propellant crack / boom
+    // Filtered propellant boom tail
     const noise = ctx.createBufferSource();
-    noise.buffer = this.getNoiseBuffer(ctx);
+    noise.buffer = noiseBuf;
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1800, now);
-    filter.frequency.exponentialRampToValueAtTime(160, now + 0.45);
+    filter.frequency.setValueAtTime(2900, now);
+    filter.frequency.exponentialRampToValueAtTime(145, now + 0.42);
     const noiseGain = ctx.createGain();
-    noiseGain.gain.setValueAtTime(0.28, now);
-    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    noiseGain.gain.setValueAtTime(0.32, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
     noise.connect(filter);
     filter.connect(noiseGain);
     noiseGain.connect(ctx.destination);
     noise.start(now);
-    noise.stop(now + 0.5);
+    noise.stop(now + 0.48);
   }
 
   public playReloadReady(): void {
