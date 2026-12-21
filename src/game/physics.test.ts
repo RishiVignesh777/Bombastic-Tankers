@@ -6,7 +6,12 @@ import {
   groundNormalAt,
   craterMaskAt,
 } from './terrain';
-import { computeEngineTargets, computeTurretHumTargets } from './sound';
+import {
+  MENU_MUSIC_STEP_COUNT,
+  computeEngineTargets,
+  computeTurretHumTargets,
+  getMenuMusicStep,
+} from './sound';
 import {
   ARMOR_PARAMS,
   ARTILLERY_PARAMS,
@@ -827,5 +832,14 @@ test('computeTurretHumTargets stays silent when stationary and scales hum with r
   assert.equal(fast.rotating, true);
   assert.ok(slow.frequencyHz < fast.frequencyHz);
   assert.ok(slow.gain < fast.gain);
+});
+
+test('getMenuMusicStep loops cleanly over 16 beats with valid frequencies and melodic motif', () => {
+  const first = getMenuMusicStep(0);
+  const wrapped = getMenuMusicStep(MENU_MUSIC_STEP_COUNT);
+  assert.deepEqual(wrapped, first);
+  assert.ok(first.bassHz > 40 && first.bassHz < 120);
+  assert.ok(first.padHz[0] > 100 && first.padHz[1] > first.padHz[0]);
+  assert.ok(first.motifHz !== null && first.motifHz > 200);
 });
 

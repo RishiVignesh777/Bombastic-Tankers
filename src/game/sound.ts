@@ -49,6 +49,48 @@ export function computeTurretHumTargets(angularSpeedRadPerSec: number): TurretHu
   };
 }
 
+export interface MenuMusicStep {
+  bassHz: number;
+  padHz: readonly [number, number];
+  motifHz: number | null;
+}
+
+export const MENU_MUSIC_STEP_SEC = 0.6;
+export const MENU_MUSIC_STEP_COUNT = 16;
+
+const MENU_BASS_HZ = [
+  73.42, 73.42, 73.42, 73.42, // D2
+  58.27, 58.27, 58.27, 58.27, // Bb1
+  65.41, 65.41, 65.41, 65.41, // C2
+  55.0, 55.0, 55.0, 55.0, // A1
+];
+
+const MENU_PAD_CHORDS: ReadonlyArray<readonly [number, number]> = [
+  [146.83, 220.0], // D3 + A3
+  [116.54, 174.61], // Bb2 + F3
+  [130.81, 196.0], // C3 + G3
+  [110.0, 164.81], // A2 + E3
+];
+
+const MENU_MOTIF_HZ: ReadonlyArray<number | null> = [
+  293.66, null, 349.23, null, // D4, -, F4, -
+  329.63, null, 293.66, 261.63, // E4, -, D4, C4
+  293.66, null, 392.0, null, // D4, -, G4, -
+  349.23, null, 329.63, null, // F4, -, E4, -
+];
+
+/**
+ * Pure step lookup for the looping 16-beat tactical main-menu music track.
+ */
+export function getMenuMusicStep(stepIndex: number): MenuMusicStep {
+  const idx = ((stepIndex % MENU_MUSIC_STEP_COUNT) + MENU_MUSIC_STEP_COUNT) % MENU_MUSIC_STEP_COUNT;
+  return {
+    bassHz: MENU_BASS_HZ[idx],
+    padHz: MENU_PAD_CHORDS[Math.floor(idx / 4)],
+    motifHz: MENU_MOTIF_HZ[idx],
+  };
+}
+
 class TankSoundEngine {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -63,6 +105,10 @@ class TankSoundEngine {
   private turretFilter: BiquadFilterNode | null = null;
   private turretGain: GainNode | null = null;
   private turretRunning = false;
+  private menuMusicDesired = false;
+  private menuMusicTimer: number | null = null;
+  private menuMusicStep = 0;
+  private menuMusicGain: GainNode | null = null;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -707,6 +753,158 @@ class TankSoundEngine {
       this.turretGain = null;
     }
     this.turretRunning = false;
+  }
+
+  private ensureMenuMusicBus(ctx: AudioContext): GainNode {
+    if (this.menuMusicGain) return this.menuMusicGain;
+    const bus = ctx.createGain();
+    bus.gain.value = 0;
+    bus.connect(ctx.destination);
+    this.menuMusicGain = bus;
+    return bus;
+  }
+
+  private scheduleMenuMusicStep(): void {
+    if (!this.menuMusicDesired || !this.ctx || this.ctx.state !== 'running') {
+      return;
+    }
+    const ctx = this.ctx;
+    const bus = this.ensureMenuMusicBus(ctx);
+    const now = ctx.currentTime;
+    const step = getMenuMusicStep(this.menuMusicStep);
+    const stepDur = MENU_MUSIC_STEP_SEC;
+
+    // 1. Warm pulsing tactical bass note
+    const bass = ctx.createOscillator();
+    const bassFilter = ctx.createBiquadFilter();
+    const bassGain = ctx.createGain();
+    bass.type = 'sawtooth';
+    bass.frequency.setValueAtTime(step.bassHz, now);
+    bassFilter.type = 'lowpass';
+    bassFilter.frequency.setValueAtTime(240, now);
+    bassFilter.frequency.exponentialRampToValueAtTime(110, now + stepDur * 0.85);
+    bassGain.gain.setValueAtTime(0.001, now);
+    bassGain.gain.linearRampToValueAtTime(0.18, now + 0.03);
+    bassGain.gain.exponentialRampToValueAtTime(0.001, now + stepDur * 0.9);
+    bass.connect(bassFilter);
+    bassFilter.connect(bassGain);
+    bassGain.connect(bus);
+    bass.start(now);
+    bass.stop(now + stepDur * 0.94);
+
+    // 2. Sustained atmospheric desert fifth pad every 4 beats
+    if (this.menuMusicStep % 4 === 0) {
+      const padDur = stepDur * 4;
+      for (const freq of step.padHz) {
+        const pad = ctx.createOscillator();
+        const padFilter = ctx.createBiquadFilter();
+        const padGain = ctx.createGain();
+        pad.type = 'triangle';
+        pad.frequency.setValueAtTime(freq, now);
+        padFilter.type = 'lowpass';
+        padFilter.frequency.setValueAtTime(520, now);
+        padGain.gain.setValueAtTime(0.001, now);
+        padGain.gain.linearRampToValueAtTime(0.075, now + 0.35);
+        padGain.gain.setValueAtTime(0.075, now + padDur - 0.55);
+        padGain.gain.exponentialRampToValueAtTime(0.001, now + padDur);
+        pad.connect(padFilter);
+        padFilter.connect(padGain);
+        padGain.connect(bus);
+        pad.start(now);
+        pad.stop(now + padDur + 0.04);
+      }
+    }
+
+    // 3. Restrained plucked melodic motif
+    if (step.motifHz !== null) {
+      const lead = ctx.createOscillator();
+      const leadFilter = ctx.createBiquadFilter();
+      const leadGain = ctx.createGain();
+      lead.type = 'triangle';
+      lead.frequency.setValueAtTime(step.motifHz, now);
+      leadFilter.type = 'lowpass';
+      leadFilter.frequency.setValueAtTime(1400, now);
+      leadFilter.frequency.exponentialRampToValueAtTime(420, now + stepDur * 1.4);
+      leadGain.gain.setValueAtTime(0.001, now);
+      leadGain.gain.linearRampToValueAtTime(0.11, now + 0.02);
+      leadGain.gain.exponentialRampToValueAtTime(0.001, now + stepDur * 1.5);
+      lead.connect(leadFilter);
+      leadFilter.connect(leadGain);
+      leadGain.connect(bus);
+      lead.start(now);
+      lead.stop(now + stepDur * 1.55);
+    }
+
+    this.menuMusicStep = (this.menuMusicStep + 1) % MENU_MUSIC_STEP_COUNT;
+  }
+
+  private startMenuMusicLoop(): void {
+    if (typeof window === 'undefined' || !this.menuMusicDesired) return;
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    if (this.menuMusicTimer !== null) return;
+
+    const bus = this.ensureMenuMusicBus(this.ctx);
+    const now = this.ctx.currentTime;
+    bus.gain.cancelScheduledValues(now);
+    bus.gain.setTargetAtTime(0.18, now, 0.22);
+
+    this.scheduleMenuMusicStep();
+    this.menuMusicTimer = window.setInterval(() => {
+      if (!this.menuMusicDesired) {
+        this.stopMenuMusic();
+        return;
+      }
+      this.scheduleMenuMusicStep();
+    }, MENU_MUSIC_STEP_SEC * 1000);
+  }
+
+  /**
+   * Starts or stops the looping background music track for the main menu/title screen only.
+   */
+  public setMenuMusicActive(active: boolean): void {
+    this.menuMusicDesired = active;
+    if (!active) {
+      this.stopMenuMusic();
+      return;
+    }
+    if (this.ctx && this.ctx.state === 'running') {
+      this.startMenuMusicLoop();
+    }
+  }
+
+  /**
+   * Unlocks Web Audio on the first title-screen user gesture and starts the menu loop.
+   */
+  public unlockMenuMusic(): void {
+    if (!this.menuMusicDesired) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (ctx.state === 'running') {
+      this.startMenuMusicLoop();
+    } else {
+      ctx
+        .resume()
+        .then(() => {
+          if (this.menuMusicDesired) {
+            this.startMenuMusicLoop();
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  public stopMenuMusic(): void {
+    this.menuMusicDesired = false;
+    if (this.menuMusicTimer !== null) {
+      window.clearInterval(this.menuMusicTimer);
+      this.menuMusicTimer = null;
+    }
+    if (this.ctx && this.menuMusicGain) {
+      const now = this.ctx.currentTime;
+      this.menuMusicGain.gain.cancelScheduledValues(now);
+      this.menuMusicGain.gain.setTargetAtTime(0, now, 0.08);
+    }
+    this.menuMusicStep = 0;
   }
 }
 

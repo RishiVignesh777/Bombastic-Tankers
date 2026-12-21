@@ -390,6 +390,7 @@ export class TankArenaEngine {
   private readonly onContextMenuBound: (e: MouseEvent) => void;
   private readonly onBlurBound: () => void;
   private readonly onVisibilityBound: () => void;
+  private readonly onMenuGestureBound: () => void;
   private readonly onContextLostBound: (e: Event) => void;
   private readonly onContextRestoredBound: () => void;
 
@@ -586,6 +587,14 @@ export class TankArenaEngine {
         this.clearHeldInputs();
         tankSound.updateEngine(0, 0.05, false);
         tankSound.updateTurretHum(0, false);
+        tankSound.stopMenuMusic();
+      } else if (this.phase === 'title') {
+        tankSound.setMenuMusicActive(true);
+      }
+    };
+    this.onMenuGestureBound = () => {
+      if (this.phase === 'title') {
+        tankSound.unlockMenuMusic();
       }
     };
     this.onContextLostBound = (e: Event) => {
@@ -609,10 +618,12 @@ export class TankArenaEngine {
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('pointermove', this.onPointerMoveBound);
+    window.addEventListener('pointerdown', this.onMenuGestureBound);
     this.renderer.domElement.addEventListener('mousedown', this.onMouseDownBound);
     this.renderer.domElement.addEventListener('contextmenu', this.onContextMenuBound);
     window.addEventListener('blur', this.onBlurBound);
     document.addEventListener('visibilitychange', this.onVisibilityBound);
+    tankSound.setMenuMusicActive(this.phase === 'title');
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound);
 
@@ -718,6 +729,7 @@ export class TankArenaEngine {
     this.clearHeldInputs();
     this.lastPointerX = null;
     this.lastPointerY = null;
+    tankSound.setMenuMusicActive(next === 'title');
     if (next === 'playing') {
       if (this.cameraMode === 'chase') {
         this.camState = createInitialCameraState(this.tankState);
@@ -1077,6 +1089,8 @@ export class TankArenaEngine {
     if (this.phase === 'title') {
       if (code === 'Enter' || code === 'Space') {
         this.setPhase('briefing');
+      } else {
+        tankSound.unlockMenuMusic();
       }
       return;
     }
@@ -2130,6 +2144,7 @@ export class TankArenaEngine {
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('pointermove', this.onPointerMoveBound);
+    window.removeEventListener('pointerdown', this.onMenuGestureBound);
     this.renderer.domElement.removeEventListener('mousedown', this.onMouseDownBound);
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenuBound);
     window.removeEventListener('blur', this.onBlurBound);
@@ -2137,6 +2152,7 @@ export class TankArenaEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
+    tankSound.stopMenuMusic();
     tankSound.stopEngine();
     tankSound.stopTurretHum();
     this.env.dispose();
