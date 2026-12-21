@@ -55,6 +55,141 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+export interface MuzzleFlashEnvelope {
+  visible: boolean;
+  coreOpacity: number;
+  outerOpacity: number;
+  sideScale: number;
+  forwardScale: number;
+  discScale: number;
+}
+
+/**
+ * Pure intensity-to-geometry envelope for the main gun muzzle flash.
+ */
+export function computeMuzzleFlashEnvelope(intensity: number): MuzzleFlashEnvelope {
+  const peak = Math.max(0, Math.min(1, intensity));
+  if (peak <= 0.02) {
+    return {
+      visible: false,
+      coreOpacity: 0,
+      outerOpacity: 0,
+      sideScale: 0,
+      forwardScale: 0,
+      discScale: 0,
+    };
+  }
+  return {
+    visible: true,
+    coreOpacity: Math.pow(peak, 0.65),
+    outerOpacity: Math.pow(peak, 0.92),
+    sideScale: 0.72 + peak * 0.58,
+    forwardScale: 0.76 + peak * 0.64,
+    discScale: 0.78 + peak * 0.52,
+  };
+}
+
+function createMuzzleStarburstTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+
+  // Soft incandescent radial core
+  const baseGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, size * 0.48);
+  baseGrad.addColorStop(0, 'rgba(255, 252, 232, 1)');
+  baseGrad.addColorStop(0.22, 'rgba(255, 214, 102, 0.92)');
+  baseGrad.addColorStop(0.5, 'rgba(255, 130, 32, 0.42)');
+  baseGrad.addColorStop(1, 'rgba(255, 92, 12, 0)');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle tapered directional spikes for a crisp starburst silhouette
+  ctx.save();
+  ctx.translate(cx, cy);
+  const spikeCount = 8;
+  for (let i = 0; i < spikeCount; i++) {
+    const angle = (i / spikeCount) * Math.PI * 2 + (i % 2 === 0 ? 0 : 0.14);
+    const len = i % 2 === 0 ? size * 0.47 : size * 0.34;
+    const width = i % 2 === 0 ? 18 : 12;
+    ctx.save();
+    ctx.rotate(angle);
+    const spikeGrad = ctx.createLinearGradient(0, 0, len, 0);
+    spikeGrad.addColorStop(0, 'rgba(255, 248, 210, 0.9)');
+    spikeGrad.addColorStop(0.45, 'rgba(255, 185, 68, 0.52)');
+    spikeGrad.addColorStop(1, 'rgba(255, 105, 18, 0)');
+    ctx.fillStyle = spikeGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, -width * 0.5);
+    ctx.lineTo(len, 0);
+    ctx.lineTo(0, width * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createMuzzlePlumeTexture(): THREE.CanvasTexture {
+  const width = 256;
+  const height = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  const cy = height * 0.5;
+
+  // Soft outer amber-orange flame envelope tapering rightward away from muzzle tip (x=0)
+  const bodyGrad = ctx.createRadialGradient(
+    width * 0.14,
+    cy,
+    4,
+    width * 0.42,
+    cy,
+    width * 0.56,
+  );
+  bodyGrad.addColorStop(0, 'rgba(255, 250, 224, 1)');
+  bodyGrad.addColorStop(0.22, 'rgba(255, 212, 82, 0.96)');
+  bodyGrad.addColorStop(0.52, 'rgba(255, 118, 18, 0.78)');
+  bodyGrad.addColorStop(0.82, 'rgba(218, 62, 10, 0.25)');
+  bodyGrad.addColorStop(1, 'rgba(180, 38, 6, 0)');
+
+  ctx.save();
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, cy - height * 0.16);
+  ctx.quadraticCurveTo(width * 0.28, cy - height * 0.44, width * 0.96, cy);
+  ctx.quadraticCurveTo(width * 0.28, cy + height * 0.44, 0, cy + height * 0.16);
+  ctx.closePath();
+  ctx.fill();
+
+  // Inner bright golden-white core tongue
+  const coreGrad = ctx.createLinearGradient(0, cy, width * 0.62, cy);
+  coreGrad.addColorStop(0, 'rgba(255, 255, 240, 0.98)');
+  coreGrad.addColorStop(0.35, 'rgba(255, 234, 132, 0.85)');
+  coreGrad.addColorStop(0.75, 'rgba(255, 154, 34, 0.35)');
+  coreGrad.addColorStop(1, 'rgba(255, 120, 20, 0)');
+  ctx.fillStyle = coreGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, cy - height * 0.1);
+  ctx.quadraticCurveTo(width * 0.22, cy - height * 0.24, width * 0.64, cy);
+  ctx.quadraticCurveTo(width * 0.22, cy + height * 0.24, 0, cy + height * 0.1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
  * Builds the composite geometric player tank with an independently rotating
  * turret + elevating/recoiling barrel assembly, muzzle flash, and sight anchors.
@@ -100,11 +235,30 @@ export function buildPlayerTankRig(): PlayerTankRig {
     roughness: 0.88,
     metalness: 0.08,
   });
-  const flashMat = new THREE.MeshBasicMaterial({
-    color: '#ffcf6e',
+  const flashCoreMat = new THREE.MeshBasicMaterial({
+    color: '#fff9df',
     transparent: true,
     opacity: 0,
+    blending: THREE.AdditiveBlending,
     depthWrite: false,
+  });
+  const flashPlumeTex = createMuzzlePlumeTexture();
+  const flashPlumeMat = new THREE.MeshBasicMaterial({
+    map: flashPlumeTex,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.NormalBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const flashStarTex = createMuzzleStarburstTexture();
+  const flashDiscMat = new THREE.MeshBasicMaterial({
+    map: flashStarTex,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.NormalBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
   });
   disposables.push(
     oliveArmorMat,
@@ -112,7 +266,11 @@ export function buildPlayerTankRig(): PlayerTankRig {
     treadMat,
     gunmetalMat,
     dustTrimMat,
-    flashMat,
+    flashCoreMat,
+    flashPlumeTex,
+    flashPlumeMat,
+    flashStarTex,
+    flashDiscMat,
   );
 
   // 1. Primary Silhouette: Sloped Lower Armor Hull
@@ -323,14 +481,66 @@ export function buildPlayerTankRig(): PlayerTankRig {
   muzzle.castShadow = true;
   recoilGroup.add(muzzle);
 
-  // Muzzle flash cone + core glow at tip
-  const flashGeo = new THREE.ConeGeometry(0.45, 1.35, 10);
-  flashGeo.rotateX(-Math.PI / 2);
-  const muzzleFlash = new THREE.Mesh(flashGeo, flashMat);
-  muzzleFlash.position.set(0, 0.02, -4.45);
-  muzzleFlash.visible = false;
-  barrelAssembly.add(muzzleFlash);
-  disposables.push(mantletGeo, barrelGeo, evacuatorGeo, muzzleGeo, flashGeo);
+  // Multi-layered soft fiery muzzle flash anchored right at the barrel tip
+  const muzzleFlashGroup = new THREE.Group();
+  muzzleFlashGroup.name = 'player-muzzle-flash';
+  muzzleFlashGroup.position.set(0, 0.02, -3.88);
+  muzzleFlashGroup.visible = false;
+  barrelAssembly.add(muzzleFlashGroup);
+
+  // Small incandescent core right at the bore exit
+  const flashCoreGeo = new THREE.SphereGeometry(0.18, 12, 10);
+  const flashCore = new THREE.Mesh(flashCoreGeo, flashCoreMat);
+  flashCore.position.set(0, 0, -0.16);
+  flashCore.scale.set(1.0, 1.0, 1.8);
+  muzzleFlashGroup.add(flashCore);
+
+  // Three crossed longitudinal soft flame plumes pointing along -Z
+  const flashFwdGeo = new THREE.PlaneGeometry(1.75, 0.72);
+  flashFwdGeo.translate(1.75 * 0.5, 0, 0);
+  flashFwdGeo.rotateY(Math.PI / 2);
+  const flashFwdGroup = new THREE.Group();
+  for (let i = 0; i < 3; i++) {
+    const fin = new THREE.Mesh(flashFwdGeo, flashPlumeMat);
+    fin.rotation.z = (i * Math.PI) / 3;
+    flashFwdGroup.add(fin);
+  }
+  muzzleFlashGroup.add(flashFwdGroup);
+
+  // Compact crossed side muzzle-brake vent plumes along -X and +X
+  const flashSideGeo = new THREE.PlaneGeometry(1.05, 0.44);
+  flashSideGeo.translate(1.05 * 0.5, 0, 0);
+  const flashSideGroup = new THREE.Group();
+  flashSideGroup.position.set(0, 0, -0.05);
+  for (const dir of [-1, 1]) {
+    for (const roll of [0, Math.PI / 2]) {
+      const vent = new THREE.Mesh(flashSideGeo, flashPlumeMat);
+      vent.rotation.order = 'YXZ';
+      vent.rotation.y = dir === 1 ? 0 : Math.PI;
+      vent.rotation.x = roll;
+      flashSideGroup.add(vent);
+    }
+  }
+  muzzleFlashGroup.add(flashSideGroup);
+
+  // Compact feathered starburst disc facing back/forward so Chase & Gunner views read crisply
+  const flashDiscGeo = new THREE.PlaneGeometry(1.18, 1.18);
+  const flashDisc = new THREE.Mesh(flashDiscGeo, flashDiscMat);
+  flashDisc.position.set(0, 0, -0.08);
+  muzzleFlashGroup.add(flashDisc);
+
+  let prevFlashIntensity = 0;
+
+  disposables.push(
+    mantletGeo,
+    barrelGeo,
+    evacuatorGeo,
+    muzzleGeo,
+    flashCoreGeo,
+    flashFwdGeo,
+    flashSideGeo,
+    flashDiscGeo,
+  );
 
   // Muzzle spawn anchor (unchanged by recoil kick so shells fire straight from bore)
   const muzzleTipAnchor = new THREE.Object3D();
@@ -390,14 +600,26 @@ export function buildPlayerTankRig(): PlayerTankRig {
       barrelAssembly.rotation.x = barrelPitch;
       recoilGroup.position.z = recoilOffset;
 
-      if (flashIntensity > 0.02) {
-        muzzleFlash.visible = true;
-        flashMat.opacity = Math.min(1, flashIntensity);
-        const s = 0.7 + flashIntensity * 0.65;
-        muzzleFlash.scale.set(s, s, 0.8 + flashIntensity * 0.6);
+      const env = computeMuzzleFlashEnvelope(flashIntensity);
+      if (env.visible) {
+        if (flashIntensity > prevFlashIntensity + 0.15) {
+          const jitter = Math.random() * Math.PI * 2;
+          flashDisc.rotation.z = jitter;
+          flashFwdGroup.rotation.z = jitter * 0.5;
+        }
+        muzzleFlashGroup.visible = true;
+        flashCoreMat.opacity = env.coreOpacity * 0.92;
+        flashPlumeMat.opacity = env.outerOpacity * 0.96;
+        flashDiscMat.opacity = env.outerOpacity * 0.9;
+
+        flashCore.scale.set(env.sideScale * 0.9, env.sideScale * 0.9, env.forwardScale * 1.65);
+        flashFwdGroup.scale.set(env.sideScale, env.sideScale, env.forwardScale);
+        flashSideGroup.scale.set(env.sideScale, env.sideScale, env.sideScale);
+        flashDisc.scale.set(env.discScale, env.discScale, 1);
       } else {
-        muzzleFlash.visible = false;
+        muzzleFlashGroup.visible = false;
       }
+      prevFlashIntensity = flashIntensity;
 
       const baseSpin = -trackDistance / 0.24;
       const diffSpin = turnVelocity * 0.55;

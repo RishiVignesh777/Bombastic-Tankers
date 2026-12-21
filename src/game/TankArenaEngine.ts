@@ -341,6 +341,7 @@ export class TankArenaEngine {
   // Firing, combat & outcome state
   private recoilOffset = 0;
   private flashIntensity = 0;
+  private flashFreshFrame = false;
   private cameraTrauma = 0;
   private shakeSeed = 0;
   private hitstopTimer = 0;
@@ -920,6 +921,7 @@ export class TankArenaEngine {
     this.smokePool.clear();
     this.recoilOffset = 0;
     this.flashIntensity = 0;
+    this.flashFreshFrame = false;
     this.cameraTrauma = 0;
     this.hitstopTimer = 0;
     this.elapsedSec = 0;
@@ -1009,9 +1011,25 @@ export class TankArenaEngine {
 
     this.recoilOffset = 0.48;
     this.flashIntensity = 1.0;
+    this.flashFreshFrame = true;
     this.cameraTrauma = Math.min(1.0, this.cameraTrauma + 0.38);
     this.muzzleLight.position.copy(_muzzlePos);
     this.muzzleLight.intensity = 5.0;
+
+    this.tankRig.updateFromState(
+      this.tankState.x,
+      this.tankState.y,
+      this.tankState.z,
+      this.tankState.yaw,
+      this.tankState.turretWorldYaw,
+      this.tankState.barrelPitch,
+      this.tankState.pitch,
+      this.tankState.roll,
+      this.tankState.trackDistance,
+      this.tankState.angularVelocity,
+      this.recoilOffset,
+      this.flashIntensity,
+    );
 
     tankSound.playCannonFire();
     this.effectsPool.syncVisuals(0, groundHeightAt);
@@ -1949,8 +1967,11 @@ export class TankArenaEngine {
           this.recoilOffset = 0;
         }
 
-        if (this.flashIntensity > 0.01) {
-          this.flashIntensity = Math.max(0, this.flashIntensity - frameDt * 11.5);
+        if (this.flashFreshFrame) {
+          this.flashFreshFrame = false;
+          this.muzzleLight.intensity = this.flashIntensity * 5.0;
+        } else if (this.flashIntensity > 0.01) {
+          this.flashIntensity = Math.max(0, this.flashIntensity - frameDt * 6.5);
           this.muzzleLight.intensity = this.flashIntensity * 5.0;
         } else {
           this.flashIntensity = 0;

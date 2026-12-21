@@ -12,6 +12,7 @@ import {
   computeTurretHumTargets,
   getMenuMusicStep,
 } from './sound';
+import { computeMuzzleFlashEnvelope } from './tankModel';
 import {
   ARMOR_PARAMS,
   ARTILLERY_PARAMS,
@@ -843,3 +844,20 @@ test('getMenuMusicStep loops cleanly over 16 beats with valid frequencies and me
   assert.ok(first.motifHz !== null && first.motifHz > 200);
 });
 
+test('computeMuzzleFlashEnvelope hides below threshold and scales core/outer layers monotonically', () => {
+  const off = computeMuzzleFlashEnvelope(0);
+  const tiny = computeMuzzleFlashEnvelope(0.015);
+  const mid = computeMuzzleFlashEnvelope(0.5);
+  const peak = computeMuzzleFlashEnvelope(1);
+  const over = computeMuzzleFlashEnvelope(1.8);
+
+  assert.equal(off.visible, false);
+  assert.equal(tiny.visible, false);
+  assert.equal(mid.visible, true);
+  assert.equal(peak.visible, true);
+  assert.ok(mid.coreOpacity > mid.outerOpacity);
+  assert.ok(mid.forwardScale < peak.forwardScale);
+  assert.ok(mid.sideScale < peak.sideScale);
+  assert.ok(mid.discScale < peak.discScale);
+  assert.deepEqual(over, peak);
+});
