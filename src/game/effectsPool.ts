@@ -4,6 +4,7 @@ import { ShellImpact, ShellState } from './physics';
 const MAX_SHELLS = 44;
 const IMPACT_POOL_SIZE = 128;
 const BLAST_POOL_SIZE = 96;
+const TRAIL_POOL_SIZE = 420;
 const ARTY_RING_POOL_SIZE = 8;
 
 interface ImpactParticle {
@@ -19,10 +20,60 @@ interface ImpactParticle {
   baseScale: number;
 }
 
+interface ShellTrailTracker {
+  hasPrev: boolean;
+  prevX: number;
+  prevY: number;
+  prevZ: number;
+  accumDist: number;
+}
+
+/**
+ * Pure scale curve for a shell smoke/dust trail puff over normalized age t in [0, 1].
+ * Swells quickly behind the shell tail, then tapers cleanly to zero as it dissipates.
+ */
+export function computeTrailPuffScale(baseScale: number, ageNorm: number): number {
+  const t = Math.max(0, Math.min(1, ageNorm));
+  if (t >= 1) return 0;
+  const swell = 0.55 + t * 1.45;
+  const fade = Math.sin((1 - t) * Math.PI * 0.5);
+  return Math.max(0, baseScale * swell * fade);
+}
+
+/**
+ * Pure distance-step calculator so fast shells leave continuous evenly-spaced trail puffs
+ * across variable frame rates without spawning gaps.
+ */
+export function computeTrailEmitDistances(
+  accumDist: number,
+  segmentLength: number,
+  spacing: number,
+  maxSteps = 12,
+): { distances: number[]; nextAccum: number } {
+  const safeSpacing = Math.max(0.25, spacing);
+  const seg = Math.max(0, segmentLength);
+  const total = accumDist + seg;
+  const distances: number[] = [];
+  if (seg <= 0.0001) {
+    return { distances, nextAccum: accumDist };
+  }
+  let cursor = safeSpacing - accumDist;
+  while (cursor <= seg && distances.length < maxSteps) {
+    if (cursor >= 0) {
+      distances.push(cursor);
+    }
+    cursor += safeSpacing;
+  }
+  const remainder = total % safeSpacing;
+  return { distances, nextAccum: remainder };
+}
+
 const _dummy = new THREE.Object3D();
 const _velDir = new THREE.Vector3();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _quat = new THREE.Quaternion();
+const _trailColorDirect = new THREE.Color('#a89c87');
+const _trailColorArty = new THREE.Color('#7c7366');
 
 /**
  * Zero-GC pooled renderer for visible flying cannon tracer shells,
@@ -47,6 +98,13 @@ export class BallisticEffectsPool {
   private readonly blastGeo: THREE.BufferGeometry;
   private readonly blastMat: THREE.Material;
   private blastCursor = 0;
+
+  private readonly trailParticles: ImpactParticle[];
+  private readonly trailMesh: THREE.InstancedMesh;
+  private readonly trailGeo: THREE.BufferGeometry;
+  private readonly trailMat: THREE.Material;
+  private readonly trailTrackers: ShellTrailTracker[];
+  private trailCursor = 0;
 
   private readonly artyOuterGeo: THREE.RingGeometry;
   private readonly artyInnerGeo: THREE.RingGeometry;
@@ -189,6 +247,51 @@ export class BallisticEffectsPool {
     this.blastMesh.instanceMatrix.needsUpdate = true;
     this.group.add(this.blastMesh);
 
+    // Smoke/dust flight trail puffs trailing behind every flying shell
+    this.trailGeo = new THREE.DodecahedronGeometry(0.32, 0);
+    this.trailMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      roughness: 0.96,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    });
+    this.trailMesh = new THREE.InstancedMesh(this.trailGeo, this.trailMat, TRAIL_POOL_SIZE);
+    this.trailMesh.frustumCulled = false;
+    this.trailMesh.castShadow = false;
+    this.trailMesh.receiveShadow = false;
+
+    this.trailParticles = Array.from({ length: TRAIL_POOL_SIZE }, () => ({
+      active: false,
+      x: 0,
+      y: -100,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      age: 0,
+      life: 1,
+      baseScale: 1,
+    }));
+    this.trailTrackers = Array.from({ length: MAX_SHELLS }, () => ({
+      hasPrev: false,
+      prevX: 0,
+      prevY: 0,
+      prevZ: 0,
+      accumDist: 0,
+    }));
+
+    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
+      this.trailMesh.setMatrixAt(i, _dummy.matrix);
+      this.trailMesh.setColorAt(i, _trailColorDirect);
+    }
+    this.trailMesh.instanceMatrix.needsUpdate = true;
+    if (this.trailMesh.instanceColor) {
+      this.trailMesh.instanceColor.needsUpdate = true;
+    }
+    this.group.add(this.trailMesh);
+
     // Artillery ground danger zone rings (outer boundary + shrinking pulse ring)
     this.artyOuterGeo = new THREE.RingGeometry(0.91, 1.0, 32);
     this.artyOuterGeo.rotateX(-Math.PI / 2);
@@ -320,9 +423,13 @@ export class BallisticEffectsPool {
   ): void {
     // 1. Update active tracer shells + artillery target warning rings
     let artyCursor = 0;
+    let trailSpawned = false;
     for (let i = 0; i < MAX_SHELLS; i++) {
       const s = this.shells[i];
+      const tracker = this.trailTrackers[i];
       if (!s.active) {
+        tracker.hasPrev = false;
+        tracker.accumDist = 0;
         _dummy.position.set(0, -100, 0);
         _dummy.scale.setScalar(0.001);
         _dummy.quaternion.identity();
@@ -339,6 +446,50 @@ export class BallisticEffectsPool {
       _dummy.scale.setScalar(shellScale);
       _dummy.updateMatrix();
       this.shellMesh.setMatrixAt(i, _dummy.matrix);
+
+      // Emit continuous smoke/dust trail puffs behind the shell tail from barrel to impact
+      const isArty = s.shellKind === 'artillery';
+      const tailOffset = isArty ? 1.5 : 1.1;
+      const spacing = isArty ? 1.7 : 1.15;
+      const tailX = s.x - _velDir.x * tailOffset;
+      const tailY = s.y - _velDir.y * tailOffset;
+      const tailZ = s.z - _velDir.z * tailOffset;
+
+      if (!tracker.hasPrev) {
+        tracker.hasPrev = true;
+        tracker.prevX = tailX;
+        tracker.prevY = tailY;
+        tracker.prevZ = tailZ;
+        tracker.accumDist = 0;
+        this.emitTrailPuff(tailX, tailY, tailZ, isArty);
+        trailSpawned = true;
+      } else {
+        const dx = tailX - tracker.prevX;
+        const dy = tailY - tracker.prevY;
+        const dz = tailZ - tracker.prevZ;
+        const segLen = Math.hypot(dx, dy, dz);
+        if (segLen > 0.001) {
+          const { distances, nextAccum } = computeTrailEmitDistances(
+            tracker.accumDist,
+            segLen,
+            spacing,
+          );
+          for (let dIdx = 0; dIdx < distances.length; dIdx++) {
+            const frac = distances[dIdx] / segLen;
+            this.emitTrailPuff(
+              tracker.prevX + dx * frac,
+              tracker.prevY + dy * frac,
+              tracker.prevZ + dz * frac,
+              isArty,
+            );
+            trailSpawned = true;
+          }
+          tracker.prevX = tailX;
+          tracker.prevY = tailY;
+          tracker.prevZ = tailZ;
+          tracker.accumDist = nextAccum;
+        }
+      }
 
       if (s.shellKind === 'artillery' && artyCursor < ARTY_RING_POOL_SIZE) {
         const ring = this.artyRingMeshes[artyCursor++];
@@ -430,6 +581,63 @@ export class BallisticEffectsPool {
     if (blastDirty) {
       this.blastMesh.instanceMatrix.needsUpdate = true;
     }
+
+    // 4. Update in-flight shell smoke/dust trail puffs
+    let trailDirty = trailSpawned;
+    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
+      const p = this.trailParticles[i];
+      if (!p.active) continue;
+      trailDirty = true;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        _dummy.position.set(0, -100, 0);
+        _dummy.scale.setScalar(0.001);
+        _dummy.quaternion.identity();
+        _dummy.updateMatrix();
+        this.trailMesh.setMatrixAt(i, _dummy.matrix);
+        continue;
+      }
+
+      const t = p.age / p.life;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.vx *= 0.94;
+      p.vz *= 0.94;
+
+      const scale = computeTrailPuffScale(p.baseScale, t);
+      _dummy.position.set(p.x, p.y, p.z);
+      _dummy.rotation.set(t * 1.4, i * 0.7, t * 0.9);
+      _dummy.scale.setScalar(Math.max(0.001, scale));
+      _dummy.updateMatrix();
+      this.trailMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    if (trailDirty) {
+      this.trailMesh.instanceMatrix.needsUpdate = true;
+      if (trailSpawned && this.trailMesh.instanceColor) {
+        this.trailMesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  private emitTrailPuff(x: number, y: number, z: number, isArty: boolean): void {
+    const idx = this.trailCursor;
+    this.trailCursor = (this.trailCursor + 1) % TRAIL_POOL_SIZE;
+    const p = this.trailParticles[idx];
+    const angle = idx * 2.39996;
+    const drift = isArty ? 0.55 : 0.32;
+    p.active = true;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.vx = Math.cos(angle) * drift;
+    p.vy = (isArty ? 1.15 : 0.55) + (idx % 3) * 0.16;
+    p.vz = Math.sin(angle) * drift;
+    p.age = 0;
+    p.life = (isArty ? 0.85 : 0.56) + (idx % 3) * 0.08;
+    p.baseScale = (isArty ? 1.15 : 0.78) + (idx % 3) * 0.14;
+    this.trailMesh.setColorAt(idx, isArty ? _trailColorArty : _trailColorDirect);
   }
 
   public clearAll(): void {
@@ -439,6 +647,8 @@ export class BallisticEffectsPool {
     _dummy.updateMatrix();
     for (let i = 0; i < MAX_SHELLS; i++) {
       this.shells[i].active = false;
+      this.trailTrackers[i].hasPrev = false;
+      this.trailTrackers[i].accumDist = 0;
       this.shellMesh.setMatrixAt(i, _dummy.matrix);
     }
     this.shellMesh.instanceMatrix.needsUpdate = true;
@@ -452,6 +662,11 @@ export class BallisticEffectsPool {
       this.blastMesh.setMatrixAt(i, _dummy.matrix);
     }
     this.blastMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
+      this.trailParticles[i].active = false;
+      this.trailMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.trailMesh.instanceMatrix.needsUpdate = true;
     for (const r of this.artyRingMeshes) r.group.visible = false;
   }
 
@@ -462,6 +677,8 @@ export class BallisticEffectsPool {
     this.impactMat.dispose();
     this.blastGeo.dispose();
     this.blastMat.dispose();
+    this.trailGeo.dispose();
+    this.trailMat.dispose();
     this.artyOuterGeo.dispose();
     this.artyInnerGeo.dispose();
     for (const r of this.artyRingMeshes) {

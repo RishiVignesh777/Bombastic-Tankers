@@ -14,6 +14,10 @@ import {
 } from './sound';
 import { computeMuzzleFlashEnvelope } from './tankModel';
 import {
+  computeTrailEmitDistances,
+  computeTrailPuffScale,
+} from './effectsPool';
+import {
   ARMOR_PARAMS,
   ARTILLERY_PARAMS,
   BALLISTICS_PARAMS,
@@ -861,3 +865,24 @@ test('computeMuzzleFlashEnvelope hides below threshold and scales core/outer lay
   assert.ok(mid.discScale < peak.discScale);
   assert.deepEqual(over, peak);
 });
+
+test('shell trail helpers space puffs evenly across variable segments and taper scale cleanly to zero', () => {
+  const first = computeTrailEmitDistances(0, 5.1, 1.65);
+  assert.equal(first.distances.length, 3);
+  assert.ok(Math.abs(first.distances[0] - 1.65) < 1e-6);
+  assert.ok(Math.abs(first.distances[1] - 3.3) < 1e-6);
+  assert.ok(Math.abs(first.distances[2] - 4.95) < 1e-6);
+  assert.ok(Math.abs(first.nextAccum - 0.15) < 1e-6);
+
+  const next = computeTrailEmitDistances(first.nextAccum, 1.55, 1.65);
+  assert.equal(next.distances.length, 1);
+  assert.ok(Math.abs(next.distances[0] - 1.5) < 1e-6);
+
+  const startScale = computeTrailPuffScale(0.7, 0);
+  const midScale = computeTrailPuffScale(0.7, 0.35);
+  const endScale = computeTrailPuffScale(0.7, 1);
+  assert.ok(startScale > 0);
+  assert.ok(midScale > startScale);
+  assert.equal(endScale, 0);
+});
+
