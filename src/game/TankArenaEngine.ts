@@ -1751,7 +1751,7 @@ export class TankArenaEngine {
                 );
                 if (hitEnemy) {
                   hitEnemy.hitCalloutTimer = 2.4;
-                  this.effectsPool.spawnDestroyBurst(
+                  this.effectsPool.spawnTankExplosion(
                     hitEnemy.x,
                     hitEnemy.y,
                     hitEnemy.z,
@@ -1776,7 +1776,7 @@ export class TankArenaEngine {
                 );
                 if (hitAlly) {
                   hitAlly.hitCalloutTimer = 2.4;
-                  this.effectsPool.spawnDestroyBurst(
+                  this.effectsPool.spawnTankExplosion(
                     hitAlly.x,
                     hitAlly.y,
                     hitAlly.z,
@@ -1801,7 +1801,7 @@ export class TankArenaEngine {
                 this.cameraTrauma + (impact.hitArc === 'rear' ? 0.65 : 0.42),
               );
               if (impact.justDestroyed) {
-                this.effectsPool.spawnDestroyBurst(
+                this.effectsPool.spawnTankExplosion(
                   this.tankState.x,
                   this.tankState.y,
                   this.tankState.z,
@@ -2096,6 +2096,8 @@ export class TankArenaEngine {
           this.emitHud(combatStateChanged);
         }
       }
+    } else if (this.phase === 'gameover') {
+      this.effectsPool.syncVisuals(frameDt, groundHeightAt);
     }
 
     this.renderer.render(this.scene, this.camera);

@@ -68,12 +68,70 @@ export function computeTrailEmitDistances(
   return { distances, nextAccum: remainder };
 }
 
+export const TANK_EXPLOSION_COUNTS = {
+  core: 6,
+  fire: 24,
+  smoke: 18,
+} as const;
+
+const EXPLOSION_POOL_SIZE = 192;
+
+interface ExplosionParticle {
+  active: boolean;
+  isSmoke: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  life: number;
+  baseScale: number;
+  drag: number;
+  gravity: number;
+}
+
+/**
+ * Pure expanding/fading scale curve for tank destruction explosion particles.
+ */
+export function computeExplosionParticleScale(
+  baseScale: number,
+  ageNorm: number,
+  isSmoke: boolean,
+): number {
+  const t = Math.max(0, Math.min(1, ageNorm));
+  if (t >= 1) return 0;
+  if (isSmoke) {
+    const expand = 0.65 + t * 1.65;
+    const fade = Math.sin((1 - t) * Math.PI * 0.5);
+    return Math.max(0, baseScale * expand * fade);
+  }
+  const expand = 0.55 + Math.sin(Math.min(1, t * 1.45) * Math.PI * 0.5) * 1.15;
+  const fade = 1 - t * t;
+  return Math.max(0, baseScale * expand * fade);
+}
+
 const _dummy = new THREE.Object3D();
 const _velDir = new THREE.Vector3();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _quat = new THREE.Quaternion();
 const _trailColorDirect = new THREE.Color('#a89c87');
 const _trailColorArty = new THREE.Color('#7c7366');
+const _expCoreColors = [
+  new THREE.Color('#fff5bf'),
+  new THREE.Color('#ffd347'),
+];
+const _expFireColors = [
+  new THREE.Color('#ff8414'),
+  new THREE.Color('#f04a16'),
+  new THREE.Color('#ffaa2b'),
+];
+const _expSmokeColors = [
+  new THREE.Color('#2c2924'),
+  new THREE.Color('#474139'),
+  new THREE.Color('#635a4e'),
+];
 
 /**
  * Zero-GC pooled renderer for visible flying cannon tracer shells,
@@ -105,6 +163,12 @@ export class BallisticEffectsPool {
   private readonly trailMat: THREE.Material;
   private readonly trailTrackers: ShellTrailTracker[];
   private trailCursor = 0;
+
+  private readonly explosionParticles: ExplosionParticle[];
+  private readonly explosionMesh: THREE.InstancedMesh;
+  private readonly explosionGeo: THREE.BufferGeometry;
+  private readonly explosionMat: THREE.Material;
+  private explosionCursor = 0;
 
   private readonly artyOuterGeo: THREE.RingGeometry;
   private readonly artyInnerGeo: THREE.RingGeometry;
@@ -291,6 +355,49 @@ export class BallisticEffectsPool {
       this.trailMesh.instanceColor.needsUpdate = true;
     }
     this.group.add(this.trailMesh);
+
+    // Expanding multi-tone particle burst strictly for tank destruction
+    this.explosionGeo = new THREE.DodecahedronGeometry(0.62, 0);
+    this.explosionMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+    });
+    this.explosionMesh = new THREE.InstancedMesh(
+      this.explosionGeo,
+      this.explosionMat,
+      EXPLOSION_POOL_SIZE,
+    );
+    this.explosionMesh.frustumCulled = false;
+    this.explosionMesh.castShadow = false;
+    this.explosionMesh.receiveShadow = false;
+
+    this.explosionParticles = Array.from({ length: EXPLOSION_POOL_SIZE }, () => ({
+      active: false,
+      isSmoke: false,
+      x: 0,
+      y: -100,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      age: 0,
+      life: 1,
+      baseScale: 1,
+      drag: 0.92,
+      gravity: 10,
+    }));
+
+    for (let i = 0; i < EXPLOSION_POOL_SIZE; i++) {
+      this.explosionMesh.setMatrixAt(i, _dummy.matrix);
+      this.explosionMesh.setColorAt(i, _expFireColors[0]);
+    }
+    this.explosionMesh.instanceMatrix.needsUpdate = true;
+    if (this.explosionMesh.instanceColor) {
+      this.explosionMesh.instanceColor.needsUpdate = true;
+    }
+    this.group.add(this.explosionMesh);
 
     // Artillery ground danger zone rings (outer boundary + shrinking pulse ring)
     this.artyOuterGeo = new THREE.RingGeometry(0.91, 1.0, 32);
@@ -619,6 +726,125 @@ export class BallisticEffectsPool {
         this.trailMesh.instanceColor.needsUpdate = true;
       }
     }
+
+    // 5. Update expanding tank-destruction explosion burst particles
+    let expDirty = false;
+    for (let i = 0; i < EXPLOSION_POOL_SIZE; i++) {
+      const p = this.explosionParticles[i];
+      if (!p.active) continue;
+      expDirty = true;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        _dummy.position.set(0, -100, 0);
+        _dummy.scale.setScalar(0.001);
+        _dummy.quaternion.identity();
+        _dummy.updateMatrix();
+        this.explosionMesh.setMatrixAt(i, _dummy.matrix);
+        continue;
+      }
+
+      const t = p.age / p.life;
+      p.vy -= p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const dragStep = Math.pow(p.drag, Math.max(0.25, dt * 60));
+      p.vx *= dragStep;
+      p.vz *= dragStep;
+      if (p.isSmoke) {
+        p.vy *= Math.pow(0.96, Math.max(0.25, dt * 60));
+      }
+
+      const scale = computeExplosionParticleScale(p.baseScale, t, p.isSmoke);
+      _dummy.position.set(p.x, p.y, p.z);
+      _dummy.rotation.set(t * (p.isSmoke ? 1.5 : 3.8), i * 0.9, t * 2.4);
+      _dummy.scale.setScalar(Math.max(0.001, scale));
+      _dummy.updateMatrix();
+      this.explosionMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    if (expDirty) {
+      this.explosionMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  /**
+   * Spawns a dedicated expanding explosion particle burst (incandescent core,
+   * outward fiery chunks, and billowing dark soot) at a destroyed tank's position.
+   */
+  public spawnTankExplosion(x: number, y: number, z: number): void {
+    // 1. Bright white-gold core flash puffs expanding right out of the hull
+    for (let i = 0; i < TANK_EXPLOSION_COUNTS.core; i++) {
+      const idx = this.explosionCursor;
+      this.explosionCursor = (this.explosionCursor + 1) % EXPLOSION_POOL_SIZE;
+      const p = this.explosionParticles[idx];
+      const angle = (i / TANK_EXPLOSION_COUNTS.core) * Math.PI * 2;
+      p.active = true;
+      p.isSmoke = false;
+      p.x = x + Math.cos(angle) * 0.35;
+      p.y = y + 1.15 + (i % 2) * 0.4;
+      p.z = z + Math.sin(angle) * 0.35;
+      p.vx = Math.cos(angle) * 2.4;
+      p.vy = 2.8 + (i % 3) * 1.1;
+      p.vz = Math.sin(angle) * 2.4;
+      p.age = 0;
+      p.life = 0.42 + (i % 3) * 0.06;
+      p.baseScale = 1.95 + (i % 2) * 0.55;
+      p.drag = 0.9;
+      p.gravity = 2.5;
+      this.explosionMesh.setColorAt(idx, _expCoreColors[i % _expCoreColors.length]);
+    }
+
+    // 2. Radial fiery expanding orange/crimson blast particles
+    for (let i = 0; i < TANK_EXPLOSION_COUNTS.fire; i++) {
+      const idx = this.explosionCursor;
+      this.explosionCursor = (this.explosionCursor + 1) % EXPLOSION_POOL_SIZE;
+      const p = this.explosionParticles[idx];
+      const angle = (i / TANK_EXPLOSION_COUNTS.fire) * Math.PI * 2 + (i % 3) * 0.21;
+      const elev = 0.35 + ((i * 7) % 5) * 0.16;
+      const speed = 9.5 + ((i * 5) % 6) * 2.1;
+      p.active = true;
+      p.isSmoke = false;
+      p.x = x + Math.cos(angle) * 0.65;
+      p.y = y + 0.95 + (i % 3) * 0.35;
+      p.z = z + Math.sin(angle) * 0.65;
+      p.vx = Math.cos(angle) * speed * Math.cos(elev);
+      p.vy = 3.2 + speed * Math.sin(elev);
+      p.vz = Math.sin(angle) * speed * Math.cos(elev);
+      p.age = 0;
+      p.life = 0.58 + (i % 4) * 0.09;
+      p.baseScale = 0.92 + (i % 3) * 0.42;
+      p.drag = 0.935;
+      p.gravity = 14.5;
+      this.explosionMesh.setColorAt(idx, _expFireColors[i % _expFireColors.length]);
+    }
+
+    // 3. Expanding dark charcoal smoke/soot puffs billowing above the wreck
+    for (let i = 0; i < TANK_EXPLOSION_COUNTS.smoke; i++) {
+      const idx = this.explosionCursor;
+      this.explosionCursor = (this.explosionCursor + 1) % EXPLOSION_POOL_SIZE;
+      const p = this.explosionParticles[idx];
+      const angle = (i / TANK_EXPLOSION_COUNTS.smoke) * Math.PI * 2 + 0.18;
+      const speed = 3.2 + ((i * 7) % 5) * 1.45;
+      p.active = true;
+      p.isSmoke = true;
+      p.x = x + Math.cos(angle) * 0.85;
+      p.y = y + 1.05 + (i % 3) * 0.45;
+      p.z = z + Math.sin(angle) * 0.85;
+      p.vx = Math.cos(angle) * speed;
+      p.vy = 6.2 + (i % 4) * 2.2;
+      p.vz = Math.sin(angle) * speed;
+      p.age = 0;
+      p.life = 1.05 + (i % 4) * 0.18;
+      p.baseScale = 1.15 + (i % 3) * 0.48;
+      p.drag = 0.945;
+      p.gravity = 1.2;
+      this.explosionMesh.setColorAt(idx, _expSmokeColors[i % _expSmokeColors.length]);
+    }
+
+    if (this.explosionMesh.instanceColor) {
+      this.explosionMesh.instanceColor.needsUpdate = true;
+    }
   }
 
   private emitTrailPuff(x: number, y: number, z: number, isArty: boolean): void {
@@ -667,6 +893,11 @@ export class BallisticEffectsPool {
       this.trailMesh.setMatrixAt(i, _dummy.matrix);
     }
     this.trailMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < EXPLOSION_POOL_SIZE; i++) {
+      this.explosionParticles[i].active = false;
+      this.explosionMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.explosionMesh.instanceMatrix.needsUpdate = true;
     for (const r of this.artyRingMeshes) r.group.visible = false;
   }
 
@@ -679,6 +910,8 @@ export class BallisticEffectsPool {
     this.blastMat.dispose();
     this.trailGeo.dispose();
     this.trailMat.dispose();
+    this.explosionGeo.dispose();
+    this.explosionMat.dispose();
     this.artyOuterGeo.dispose();
     this.artyInnerGeo.dispose();
     for (const r of this.artyRingMeshes) {

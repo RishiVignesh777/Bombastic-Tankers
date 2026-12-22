@@ -14,6 +14,8 @@ import {
 } from './sound';
 import { computeMuzzleFlashEnvelope } from './tankModel';
 import {
+  TANK_EXPLOSION_COUNTS,
+  computeExplosionParticleScale,
   computeTrailEmitDistances,
   computeTrailPuffScale,
 } from './effectsPool';
@@ -885,4 +887,23 @@ test('shell trail helpers space puffs evenly across variable segments and taper 
   assert.ok(midScale > startScale);
   assert.equal(endScale, 0);
 });
+
+test('tank explosion burst defines core/fire/smoke layers and expands cleanly before fading out', () => {
+  assert.ok(TANK_EXPLOSION_COUNTS.core > 0);
+  assert.ok(TANK_EXPLOSION_COUNTS.fire >= 16);
+  assert.ok(TANK_EXPLOSION_COUNTS.smoke >= 12);
+
+  const fireStart = computeExplosionParticleScale(1.0, 0, false);
+  const firePeak = computeExplosionParticleScale(1.0, 0.35, false);
+  const fireEnd = computeExplosionParticleScale(1.0, 1, false);
+  assert.ok(firePeak > fireStart);
+  assert.equal(fireEnd, 0);
+
+  const smokeStart = computeExplosionParticleScale(1.2, 0, true);
+  const smokeMid = computeExplosionParticleScale(1.2, 0.45, true);
+  const smokeEnd = computeExplosionParticleScale(1.2, 1, true);
+  assert.ok(smokeMid > smokeStart);
+  assert.equal(smokeEnd, 0);
+});
+
 
