@@ -19,6 +19,7 @@ import {
   computeTrailEmitDistances,
   computeTrailPuffScale,
 } from './effectsPool';
+import { computeTreadDustParams } from './dustPool';
 import {
   ARMOR_PARAMS,
   ARTILLERY_PARAMS,
@@ -905,5 +906,26 @@ test('tank explosion burst defines core/fire/smoke layers and expands cleanly be
   assert.ok(smokeMid > smokeStart);
   assert.equal(smokeEnd, 0);
 });
+
+test('computeTreadDustParams stays inactive at rest and scales emission and size with speed', () => {
+  const idle = computeTreadDustParams(0, 0, 18);
+  const creep = computeTreadDustParams(0.4, 0, 18);
+  const slow = computeTreadDustParams(4, 0, 18);
+  const fast = computeTreadDustParams(18, 0, 18);
+  const reverse = computeTreadDustParams(-12, 0, 18);
+
+  assert.equal(idle.active, false);
+  assert.equal(creep.active, false);
+  assert.equal(slow.active, true);
+  assert.equal(fast.active, true);
+  assert.equal(reverse.active, true);
+  assert.ok(slow.emitRatePerSec < reverse.emitRatePerSec);
+  assert.ok(reverse.emitRatePerSec < fast.emitRatePerSec);
+  assert.ok(slow.baseScale < fast.baseScale);
+  assert.ok(slow.liftSpeed < fast.liftSpeed);
+  assert.ok(slow.backSpeed < fast.backSpeed);
+  assert.ok(slow.lifeSec < fast.lifeSec);
+});
+
 
 

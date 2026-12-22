@@ -919,6 +919,7 @@ export class TankArenaEngine {
     this.smokeCloud.active = false;
     this.smokeCloud.age = 0;
     this.smokePool.clear();
+    this.dustPool.clear();
     this.recoilOffset = 0;
     this.flashIntensity = 0;
     this.flashFreshFrame = false;
@@ -2044,14 +2045,16 @@ export class TankArenaEngine {
           );
         }
 
+        const moveSpec = getTankClassSpec(this.tankState.tankClass);
         this.dustPool.update(
           frameDt,
           this.tankState.x,
           this.tankState.y,
           this.tankState.z,
           this.tankState.yaw,
-          this.tankState.forwardSpeed,
-          this.tankState.angularVelocity,
+          this.tankState.destroyed ? 0 : this.tankState.forwardSpeed,
+          this.tankState.destroyed ? 0 : this.tankState.angularVelocity,
+          moveSpec.maxForwardSpeed,
         );
 
         if (Math.abs(this.camera.fov - this.camState.fov) > 0.05) {
