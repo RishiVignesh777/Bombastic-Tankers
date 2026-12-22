@@ -26,6 +26,7 @@ import {
   CoverKind,
   EnemyTankState,
   EnemyUnitType,
+  HIT_MARKER_PARAMS,
   ObstacleCollider,
   RADAR_PARAMS,
   RadarBlip,
@@ -40,6 +41,7 @@ import {
   aimAnglesToWorldPoint,
   canDeploySmoke,
   computeCameraShakeOffset,
+  computeDirectionalHitMarker,
   computeRadarBlips,
   createAllyTanks,
   createEnemyTanks,
@@ -183,6 +185,7 @@ export interface EngineCallbacks {
   onSmokeBarFrame?: (progress: number, active: boolean, ready: boolean) => void;
   onTargetsScreenFrame?: (projections: TargetScreenProjection[]) => void;
   onRadarFrame?: (radar: RadarFrameData) => void;
+  onHitMarkerFrame?: (opacity: number, angleDeg: number, active: boolean, isKill: boolean) => void;
   onContextLostChange?: (lost: boolean) => void;
 }
 
@@ -351,6 +354,11 @@ export class TankArenaEngine {
   private cameraTrauma = 0;
   private shakeSeed = 0;
   private shakeFreshFrame = false;
+  private hitMarkerTimer = 0;
+  private hitMarkerFreshFrame = false;
+  private hitMarkerWorldX = 0;
+  private hitMarkerWorldZ = 0;
+  private hitMarkerIsKill = false;
   private hitstopTimer = 0;
   private elapsedSec = 0;
   private damageTaken = 0;
@@ -932,6 +940,9 @@ export class TankArenaEngine {
     this.flashFreshFrame = false;
     this.cameraTrauma = 0;
     this.shakeFreshFrame = false;
+    this.hitMarkerTimer = 0;
+    this.hitMarkerFreshFrame = false;
+    this.hitMarkerIsKill = false;
     this.hitstopTimer = 0;
     this.elapsedSec = 0;
     this.damageTaken = 0;
@@ -955,6 +966,7 @@ export class TankArenaEngine {
     this.emitRadarFrame();
     this.callbacks.onReloadBarFrame?.(1, true);
     this.callbacks.onSmokeBarFrame?.(1, false, true);
+    this.callbacks.onHitMarkerFrame?.(0, 0, false, false);
   }
 
   public tryDeploySmoke(): boolean {
@@ -1524,6 +1536,25 @@ export class TankArenaEngine {
     }
   }
 
+  private emitHitMarkerFrame(): void {
+    const marker = computeDirectionalHitMarker(
+      this.tankState.x,
+      this.tankState.z,
+      this.camState.lookX - this.camState.x,
+      this.camState.lookZ - this.camState.z,
+      this.hitMarkerWorldX,
+      this.hitMarkerWorldZ,
+      this.hitMarkerTimer,
+      HIT_MARKER_PARAMS.durationSec,
+    );
+    this.callbacks.onHitMarkerFrame?.(
+      marker.opacity,
+      marker.angleDeg,
+      marker.active,
+      this.hitMarkerIsKill,
+    );
+  }
+
   private tick = (): void => {
     if (this.disposed || this.contextLost) return;
     if (this.renderer.getContext().isContextLost()) {
@@ -1552,6 +1583,7 @@ export class TankArenaEngine {
     } else if (this.phase === 'playing') {
       if (this.hitstopTimer > 0) {
         this.hitstopTimer = Math.max(0, this.hitstopTimer - frameDt);
+        this.emitHitMarkerFrame();
       } else {
         if (this.pendingOutcome === null) {
           this.elapsedSec += frameDt;
@@ -1754,6 +1786,13 @@ export class TankArenaEngine {
             }
             if (impact.hitType === 'enemy' && impact.hitArc) {
               combatStateChanged = true;
+              if (impact.sourceOwner === 'player') {
+                this.hitMarkerTimer = HIT_MARKER_PARAMS.durationSec;
+                this.hitMarkerFreshFrame = true;
+                this.hitMarkerWorldX = impact.x;
+                this.hitMarkerWorldZ = impact.z;
+                this.hitMarkerIsKill = Boolean(impact.justDestroyed);
+              }
               this.cameraTrauma = Math.min(
                 1.0,
                 this.cameraTrauma + (impact.hitArc === 'rear' ? 0.34 : 0.2),
@@ -2006,6 +2045,12 @@ export class TankArenaEngine {
           );
         }
 
+        if (this.hitMarkerFreshFrame) {
+          this.hitMarkerFreshFrame = false;
+        } else if (this.hitMarkerTimer > 0) {
+          this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - frameDt);
+        }
+
         // Step reload timer in real wall-clock time
         let reloadJustFinished = false;
         let reloadProgress = 1;
@@ -2135,6 +2180,7 @@ export class TankArenaEngine {
 
         this.emitTargetProjections();
         this.emitRadarFrame();
+        this.emitHitMarkerFrame();
 
         this.hudEmitAccum += frameDt;
         if (combatStateChanged || this.hudEmitAccum >= 0.08) {

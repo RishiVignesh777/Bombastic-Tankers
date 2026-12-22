@@ -28,6 +28,7 @@ import {
   CAMERA_SHAKE_PARAMS,
   COVER_HP_BY_KIND,
   ENEMY_PARAMS,
+  HIT_MARKER_PARAMS,
   ObstacleCollider,
   SMOKE_PARAMS,
   ShellImpact,
@@ -42,6 +43,7 @@ import {
   classifyArmorHitArc,
   computeCameraShakeOffset,
   computeDirectionalDamage,
+  computeDirectionalHitMarker,
   computeRadarBlips,
   createEnemyTanks,
   createInitialCameraState,
@@ -945,6 +947,58 @@ test('computeCameraShakeOffset stays zero at rest and remains subtle and tighter
   assert.ok(fireGunner.magnitude < fireChase.magnitude);
   assert.ok(fireGunner.lookScale < fireChase.lookScale);
 });
+
+test('computeDirectionalHitMarker maps relative enemy bearing accurately and fades cleanly', () => {
+  const rest = computeDirectionalHitMarker(0, 0, 0, -1, 0, -30, 0);
+  assert.equal(rest.active, false);
+  assert.equal(rest.opacity, 0);
+
+  const ahead = computeDirectionalHitMarker(0, 0, 0, -1, 0, -30, HIT_MARKER_PARAMS.durationSec);
+  const right = computeDirectionalHitMarker(0, 0, 0, -1, 30, 0, HIT_MARKER_PARAMS.durationSec);
+  const left = computeDirectionalHitMarker(0, 0, 0, -1, -30, 0, HIT_MARKER_PARAMS.durationSec);
+  const behind = computeDirectionalHitMarker(0, 0, 0, -1, 0, 30, HIT_MARKER_PARAMS.durationSec);
+  const rotatedRight = computeDirectionalHitMarker(0, 0, 1, 0, 0, 30, HIT_MARKER_PARAMS.durationSec);
+  const midFade = computeDirectionalHitMarker(0, 0, 0, -1, 0, -30, HIT_MARKER_PARAMS.durationSec * 0.5);
+
+  assert.equal(ahead.active, true);
+  assert.ok(Math.abs(ahead.angleDeg) < 0.01);
+  assert.ok(Math.abs(right.angleDeg - 90) < 0.01);
+  assert.ok(Math.abs(left.angleDeg + 90) < 0.01);
+  assert.ok(Math.abs(Math.abs(behind.angleDeg) - 180) < 0.01);
+  assert.ok(Math.abs(rotatedRight.angleDeg - 90) < 0.01);
+  assert.ok(ahead.opacity === 1 && midFade.opacity > 0 && midFade.opacity < 0.6);
+});
+
+test('stepShells records sourceOwner on enemy hits to distinguish player from ally shots', () => {
+  const flat = () => 0;
+  const enemy = createEnemyTanks(flat)[0];
+  enemy.x = 0;
+  enemy.y = 0;
+  enemy.z = -18;
+  enemy.yaw = 0;
+  enemy.hp = 100;
+  enemy.maxHp = 100;
+  enemy.destroyed = false;
+
+  const shells: ShellState[] = [makeShell(), makeShell()];
+  assert.equal(spawnShell(shells, 0, 1.4, -4, 0, 0, -1, 100, 'player', 'player', 20), true);
+  const playerImpacts: ShellImpact[] = [];
+  for (let i = 0; i < 12 && playerImpacts.length === 0; i++) {
+    stepShells(shells, [], flat, 0.03, playerImpacts, [enemy]);
+  }
+  assert.equal(playerImpacts[0]?.hitType, 'enemy');
+  assert.equal(playerImpacts[0]?.sourceOwner, 'player');
+
+  shells[0].active = false;
+  assert.equal(spawnShell(shells, 0, 1.4, -4, 0, 0, -1, 100, 'ally', 'ally-1', 20), true);
+  const allyImpacts: ShellImpact[] = [];
+  for (let i = 0; i < 12 && allyImpacts.length === 0; i++) {
+    stepShells(shells, [], flat, 0.03, allyImpacts, [enemy]);
+  }
+  assert.equal(allyImpacts[0]?.hitType, 'enemy');
+  assert.equal(allyImpacts[0]?.sourceOwner, 'ally');
+});
+
 
 
 

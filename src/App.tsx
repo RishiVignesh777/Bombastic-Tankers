@@ -207,6 +207,10 @@ export default function App() {
   const engineRef = useRef<TankArenaEngine | null>(null);
   const reloadBarRef = useRef<HTMLDivElement | null>(null);
   const smokeBarRef = useRef<HTMLDivElement | null>(null);
+  const hitMarkerRef = useRef<HTMLDivElement | null>(null);
+  const hitMarkerGroupRef = useRef<SVGGElement | null>(null);
+  const hitMarkerArcRef = useRef<SVGPathElement | null>(null);
+  const hitMarkerChevronRef = useRef<SVGPathElement | null>(null);
   const enemyHudRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const compassRingRef = useRef<SVGGElement | null>(null);
   const radarHullRef = useRef<SVGGElement | null>(null);
@@ -393,6 +397,27 @@ export default function App() {
         },
         onTargetsScreenFrame: applyEnemyProjections,
         onRadarFrame: applyRadarFrame,
+        onHitMarkerFrame: (opacity, angleDeg, active, isKill) => {
+          const containerEl = hitMarkerRef.current;
+          if (!containerEl) return;
+          containerEl.style.opacity = active ? opacity.toFixed(3) : '0';
+          containerEl.dataset.active = active ? 'true' : 'false';
+          containerEl.dataset.angleDeg = angleDeg.toFixed(1);
+          containerEl.dataset.kill = isKill ? 'true' : 'false';
+          if (hitMarkerGroupRef.current) {
+            hitMarkerGroupRef.current.setAttribute(
+              'transform',
+              `rotate(${angleDeg.toFixed(2)} 80 80)`,
+            );
+          }
+          const color = isKill ? '#ff6a38' : '#f6cf78';
+          if (hitMarkerArcRef.current) {
+            hitMarkerArcRef.current.setAttribute('stroke', color);
+          }
+          if (hitMarkerChevronRef.current) {
+            hitMarkerChevronRef.current.setAttribute('stroke', color);
+          }
+        },
         onContextLostChange: (lost) => {
           setContextLost(lost);
         },
@@ -1131,6 +1156,57 @@ export default function App() {
                 />
               </svg>
             )}
+          </div>
+
+          {/* Directional Hit-Marker Flash — appears briefly when the player's shot hits an enemy */}
+          <div
+            ref={hitMarkerRef}
+            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none"
+            data-testid="directional-hit-marker"
+            data-active="false"
+            data-angle-deg="0.0"
+            data-kill="false"
+            style={{ opacity: 0 }}
+            aria-hidden="true"
+          >
+            <svg viewBox="0 0 160 160" className="w-44 h-44 overflow-visible">
+              <g ref={hitMarkerGroupRef} transform="rotate(0 80 80)">
+                <path
+                  d="M 48 28 A 61 61 0 0 1 112 28"
+                  fill="none"
+                  stroke="#181a14"
+                  strokeOpacity="0.65"
+                  strokeWidth="5.2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 71 19 L 80 8 L 89 19"
+                  fill="none"
+                  stroke="#181a14"
+                  strokeOpacity="0.7"
+                  strokeWidth="5.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  ref={hitMarkerArcRef}
+                  d="M 48 28 A 61 61 0 0 1 112 28"
+                  fill="none"
+                  stroke="#f6cf78"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                />
+                <path
+                  ref={hitMarkerChevronRef}
+                  d="M 71 19 L 80 8 L 89 19"
+                  fill="none"
+                  stroke="#f6cf78"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </g>
+            </svg>
           </div>
 
           {hud.coverCalloutVisible && hud.coverCalloutKind && (

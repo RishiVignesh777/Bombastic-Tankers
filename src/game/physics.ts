@@ -150,6 +150,7 @@ export interface ShellImpact {
   y: number;
   z: number;
   hitType: 'terrain' | 'obstacle' | 'enemy' | 'player' | 'ally';
+  sourceOwner?: 'player' | 'enemy' | 'ally';
   shellKind?: 'direct' | 'artillery';
   isSplash?: boolean;
   targetId?: string;
@@ -2262,6 +2263,7 @@ export function stepShells(
                 y: res.y,
                 z: res.z,
                 hitType: 'enemy',
+                sourceOwner: s.owner,
                 shellKind: s.shellKind,
                 targetId: enemy.id,
                 hitArc: res.arc,
@@ -2540,3 +2542,55 @@ export function computeRadarBlips(
   }
   return out;
 }
+
+export const HIT_MARKER_PARAMS = {
+  durationSec: 0.42,
+  fadeExponent: 1.35,
+} as const;
+
+export interface DirectionalHitMarkerState {
+  active: boolean;
+  angleDeg: number;
+  opacity: number;
+}
+
+/**
+ * Computes screen-space angle (0° = straight ahead/up, +90° = right, ±180° = behind, -90° = left)
+ * and fade opacity for a brief directional hit-marker flash pointing from the player toward
+ * an enemy impact relative to the camera's horizontal forward direction.
+ */
+export function computeDirectionalHitMarker(
+  playerX: number,
+  playerZ: number,
+  camFwdX: number,
+  camFwdZ: number,
+  impactX: number,
+  impactZ: number,
+  remainingSec: number,
+  maxDurationSec: number = HIT_MARKER_PARAMS.durationSec,
+): DirectionalHitMarkerState {
+  if (remainingSec <= 0.001 || maxDurationSec <= 0.001) {
+    return { active: false, angleDeg: 0, opacity: 0 };
+  }
+
+  const fwdLen = Math.hypot(camFwdX, camFwdZ);
+  const fx = fwdLen > 1e-5 ? camFwdX / fwdLen : 0;
+  const fz = fwdLen > 1e-5 ? camFwdZ / fwdLen : -1;
+  // Right = fwd x worldUp in Three.js XZ plane -> (-fz, fx)
+  const rx = -fz;
+  const rz = fx;
+
+  const dx = impactX - playerX;
+  const dz = impactZ - playerZ;
+  const localFwd = dx * fx + dz * fz;
+  const localRight = dx * rx + dz * rz;
+  const angleDeg =
+    Math.hypot(localRight, localFwd) > 1e-5
+      ? Math.atan2(localRight, localFwd) * (180 / Math.PI)
+      : 0;
+
+  const ratio = Math.min(1, Math.max(0, remainingSec / maxDurationSec));
+  const opacity = Math.pow(ratio, HIT_MARKER_PARAMS.fadeExponent);
+  return { active: true, angleDeg, opacity };
+}
+
