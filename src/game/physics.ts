@@ -976,6 +976,46 @@ export function stepGunnerCamera(
   cam.fov = damp(cam.fov, CAMERA_PARAMS.gunnerFov, CAMERA_PARAMS.fovLambda, dt);
 }
 
+export const CAMERA_SHAKE_PARAMS = {
+  fireTrauma: 0.56,
+  hitFrontSideTrauma: 0.68,
+  hitRearTrauma: 0.85,
+  decayPerSec: 2.6,
+  chaseMaxAmp: 0.42,
+  gunnerMaxAmp: 0.085,
+  gunnerLookScale: 0.35,
+  chaseLookScale: 0.5,
+} as const;
+
+/**
+ * Pure camera-local (right, up) shake offset computed from trauma^2 so firing
+ * and incoming hits feel crisp and brief without disrupting aim.
+ */
+export function computeCameraShakeOffset(
+  trauma: number,
+  seed: number,
+  mode: CameraMode,
+): { right: number; up: number; lookScale: number; magnitude: number } {
+  const t = clamp(trauma, 0, 1);
+  if (t <= 0.001) {
+    return { right: 0, up: 0, lookScale: 0, magnitude: 0 };
+  }
+  const maxAmp =
+    mode === 'gunner'
+      ? CAMERA_SHAKE_PARAMS.gunnerMaxAmp
+      : CAMERA_SHAKE_PARAMS.chaseMaxAmp;
+  const magnitude = t * t * maxAmp;
+  return {
+    right: Math.sin(seed * 1.73) * magnitude,
+    up: Math.cos(seed * 2.31) * magnitude * 0.85,
+    lookScale:
+      mode === 'gunner'
+        ? CAMERA_SHAKE_PARAMS.gunnerLookScale
+        : CAMERA_SHAKE_PARAMS.chaseLookScale,
+    magnitude,
+  };
+}
+
 /**
  * Returns compass heading in degrees [0..359], where 0 is North (-Z) and 90 is East (+X).
  */

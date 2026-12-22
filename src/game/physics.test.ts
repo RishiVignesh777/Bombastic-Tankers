@@ -25,6 +25,7 @@ import {
   ARTILLERY_PARAMS,
   BALLISTICS_PARAMS,
   CAMERA_PARAMS,
+  CAMERA_SHAKE_PARAMS,
   COVER_HP_BY_KIND,
   ENEMY_PARAMS,
   ObstacleCollider,
@@ -39,6 +40,7 @@ import {
   canDeploySmoke,
   canFire,
   classifyArmorHitArc,
+  computeCameraShakeOffset,
   computeDirectionalDamage,
   computeRadarBlips,
   createEnemyTanks,
@@ -926,6 +928,24 @@ test('computeTreadDustParams stays inactive at rest and scales emission and size
   assert.ok(slow.backSpeed < fast.backSpeed);
   assert.ok(slow.lifeSec < fast.lifeSec);
 });
+
+test('computeCameraShakeOffset stays zero at rest and remains subtle and tighter in gunner sight', () => {
+  const rest = computeCameraShakeOffset(0, 1.5, 'chase');
+  assert.equal(rest.magnitude, 0);
+  assert.equal(rest.right, 0);
+  assert.equal(rest.up, 0);
+
+  const fireChase = computeCameraShakeOffset(CAMERA_SHAKE_PARAMS.fireTrauma, 1.2, 'chase');
+  const hitChase = computeCameraShakeOffset(CAMERA_SHAKE_PARAMS.hitFrontSideTrauma, 1.2, 'chase');
+  const fireGunner = computeCameraShakeOffset(CAMERA_SHAKE_PARAMS.fireTrauma, 1.2, 'gunner');
+
+  assert.ok(fireChase.magnitude > 0.08 && fireChase.magnitude < 0.2);
+  assert.ok(hitChase.magnitude > fireChase.magnitude && hitChase.magnitude < 0.28);
+  assert.ok(fireGunner.magnitude > 0 && fireGunner.magnitude < 0.05);
+  assert.ok(fireGunner.magnitude < fireChase.magnitude);
+  assert.ok(fireGunner.lookScale < fireChase.lookScale);
+});
+
 
 
 

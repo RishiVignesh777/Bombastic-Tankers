@@ -20,6 +20,7 @@ import {
 import {
   ArmorArc,
   BALLISTICS_PARAMS,
+  CAMERA_SHAKE_PARAMS,
   CameraMode,
   ChaseCameraState,
   CoverKind,
@@ -38,6 +39,7 @@ import {
   TankState,
   aimAnglesToWorldPoint,
   canDeploySmoke,
+  computeCameraShakeOffset,
   computeRadarBlips,
   createAllyTanks,
   createEnemyTanks,
@@ -191,6 +193,10 @@ const _gunnerEye = new THREE.Vector3();
 const _gunnerLook = new THREE.Vector3();
 const _muzzlePos = new THREE.Vector3();
 const _muzzleDir = new THREE.Vector3();
+const _shakeFwd = new THREE.Vector3();
+const _shakeRight = new THREE.Vector3();
+const _shakeUp = new THREE.Vector3();
+const _worldUp = new THREE.Vector3(0, 1, 0);
 const _projVec = new THREE.Vector3();
 const _impactsScratch: ShellImpact[] = [];
 const _radarScratch: RadarBlip[] = [];
@@ -344,6 +350,7 @@ export class TankArenaEngine {
   private flashFreshFrame = false;
   private cameraTrauma = 0;
   private shakeSeed = 0;
+  private shakeFreshFrame = false;
   private hitstopTimer = 0;
   private elapsedSec = 0;
   private damageTaken = 0;
@@ -924,6 +931,7 @@ export class TankArenaEngine {
     this.flashIntensity = 0;
     this.flashFreshFrame = false;
     this.cameraTrauma = 0;
+    this.shakeFreshFrame = false;
     this.hitstopTimer = 0;
     this.elapsedSec = 0;
     this.damageTaken = 0;
@@ -1013,7 +1021,11 @@ export class TankArenaEngine {
     this.recoilOffset = 0.48;
     this.flashIntensity = 1.0;
     this.flashFreshFrame = true;
-    this.cameraTrauma = Math.min(1.0, this.cameraTrauma + 0.38);
+    this.cameraTrauma = Math.min(
+      1.0,
+      Math.max(this.cameraTrauma, CAMERA_SHAKE_PARAMS.fireTrauma),
+    );
+    this.shakeFreshFrame = true;
     this.muzzleLight.position.copy(_muzzlePos);
     this.muzzleLight.intensity = 5.0;
 
@@ -1799,8 +1811,14 @@ export class TankArenaEngine {
               tankSound.playPlayerHit(impact.hitArc);
               this.cameraTrauma = Math.min(
                 1.0,
-                this.cameraTrauma + (impact.hitArc === 'rear' ? 0.65 : 0.42),
+                Math.max(
+                  this.cameraTrauma,
+                  impact.hitArc === 'rear'
+                    ? CAMERA_SHAKE_PARAMS.hitRearTrauma
+                    : CAMERA_SHAKE_PARAMS.hitFrontSideTrauma,
+                ),
               );
+              this.shakeFreshFrame = true;
               if (impact.justDestroyed) {
                 this.effectsPool.spawnTankExplosion(
                   this.tankState.x,
@@ -1979,8 +1997,13 @@ export class TankArenaEngine {
           this.muzzleLight.intensity = 0;
         }
 
-        if (this.cameraTrauma > 0) {
-          this.cameraTrauma = Math.max(0, this.cameraTrauma - frameDt * 1.9);
+        if (this.shakeFreshFrame) {
+          this.shakeFreshFrame = false;
+        } else if (this.cameraTrauma > 0) {
+          this.cameraTrauma = Math.max(
+            0,
+            this.cameraTrauma - frameDt * CAMERA_SHAKE_PARAMS.decayPerSec,
+          );
         }
 
         // Step reload timer in real wall-clock time
@@ -2062,28 +2085,48 @@ export class TankArenaEngine {
           this.camera.updateProjectionMatrix();
         }
 
-        // Apply subtle trauma * trauma camera shake
-        let shakeX = 0;
-        let shakeY = 0;
+        // Apply brief, subtle camera-local shake without disturbing aim state
+        let shakeWorldX = 0;
+        let shakeWorldY = 0;
+        let shakeWorldZ = 0;
+        let lookScale = 0;
         if (this.cameraTrauma > 0.001) {
-          this.shakeSeed += dt * 42;
-          const mag =
-            this.cameraTrauma *
-            this.cameraTrauma *
-            (this.cameraMode === 'gunner' ? 0.045 : 0.14);
-          shakeX = Math.sin(this.shakeSeed * 1.7) * mag;
-          shakeY = Math.cos(this.shakeSeed * 2.3) * mag;
+          this.shakeSeed += dt * 44;
+          const offset = computeCameraShakeOffset(
+            this.cameraTrauma,
+            this.shakeSeed,
+            this.cameraMode,
+          );
+          _shakeFwd
+            .set(
+              this.camState.lookX - this.camState.x,
+              this.camState.lookY - this.camState.y,
+              this.camState.lookZ - this.camState.z,
+            )
+            .normalize();
+          _shakeRight.crossVectors(_shakeFwd, _worldUp);
+          if (_shakeRight.lengthSq() < 0.0001) {
+            _shakeRight.set(1, 0, 0);
+          } else {
+            _shakeRight.normalize();
+          }
+          _shakeUp.crossVectors(_shakeRight, _shakeFwd).normalize();
+
+          shakeWorldX = _shakeRight.x * offset.right + _shakeUp.x * offset.up;
+          shakeWorldY = _shakeRight.y * offset.right + _shakeUp.y * offset.up;
+          shakeWorldZ = _shakeRight.z * offset.right + _shakeUp.z * offset.up;
+          lookScale = offset.lookScale;
         }
 
         this.camera.position.set(
-          this.camState.x + shakeX,
-          this.camState.y + shakeY,
-          this.camState.z,
+          this.camState.x + shakeWorldX,
+          this.camState.y + shakeWorldY,
+          this.camState.z + shakeWorldZ,
         );
         this.camera.lookAt(
-          this.camState.lookX + shakeX * 0.5,
-          this.camState.lookY + shakeY * 0.5,
-          this.camState.lookZ,
+          this.camState.lookX + shakeWorldX * lookScale,
+          this.camState.lookY + shakeWorldY * lookScale,
+          this.camState.lookZ + shakeWorldZ * lookScale,
         );
 
         this.sunLight.position.set(this.tankState.x + 48, 56, this.tankState.z + 36);
