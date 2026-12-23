@@ -1,4 +1,5 @@
 import { ArmorArc } from './physics';
+import { clampVolume } from './settings';
 
 /**
  * Procedural Web Audio synthesizer for cannon report, breech reload clank,
@@ -93,6 +94,8 @@ export function getMenuMusicStep(stepIndex: number): MenuMusicStep {
 
 class TankSoundEngine {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private masterVolume = 1;
   private noiseBuffer: AudioBuffer | null = null;
   private engineOsc: OscillatorNode | null = null;
   private engineSubOsc: OscillatorNode | null = null;
@@ -109,6 +112,27 @@ class TankSoundEngine {
   private menuMusicTimer: number | null = null;
   private menuMusicStep = 0;
   private menuMusicGain: GainNode | null = null;
+
+  private getOutput(ctx: AudioContext): AudioNode {
+    if (!this.masterGain) {
+      const master = ctx.createGain();
+      master.gain.value = this.masterVolume;
+      master.connect(ctx.destination);
+      this.masterGain = master;
+    }
+    return this.masterGain;
+  }
+
+  public getMasterVolume(): number {
+    return this.masterVolume;
+  }
+
+  public setMasterVolume(volume: number): void {
+    this.masterVolume = clampVolume(volume);
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.02);
+    }
+  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -158,7 +182,7 @@ class TankSoundEngine {
     crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
     crack.connect(crackFilter);
     crackFilter.connect(crackGain);
-    crackGain.connect(ctx.destination);
+    crackGain.connect(this.getOutput(ctx));
     crack.start(now);
     crack.stop(now + 0.085);
 
@@ -171,7 +195,7 @@ class TankSoundEngine {
     oscGain.gain.setValueAtTime(0.38, now);
     oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
     osc.connect(oscGain);
-    oscGain.connect(ctx.destination);
+    oscGain.connect(this.getOutput(ctx));
     osc.start(now);
     osc.stop(now + 0.3);
 
@@ -187,7 +211,7 @@ class TankSoundEngine {
     noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
     noise.connect(filter);
     filter.connect(noiseGain);
-    noiseGain.connect(ctx.destination);
+    noiseGain.connect(this.getOutput(ctx));
     noise.start(now);
     noise.stop(now + 0.48);
   }
@@ -205,7 +229,7 @@ class TankSoundEngine {
     gain.gain.setValueAtTime(0.06, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getOutput(ctx));
     osc.start(now);
     osc.stop(now + 0.08);
   }
@@ -236,7 +260,7 @@ class TankSoundEngine {
 
     osc1.connect(gain);
     osc2.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getOutput(ctx));
     osc1.start(now);
     osc2.start(now);
     osc1.stop(now + 0.095);
@@ -262,7 +286,7 @@ class TankSoundEngine {
     snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     snap.connect(snapFilter);
     snapFilter.connect(snapGain);
-    snapGain.connect(ctx.destination);
+    snapGain.connect(this.getOutput(ctx));
     snap.start(now);
     snap.stop(now + 0.16);
 
@@ -280,7 +304,7 @@ class TankSoundEngine {
     oscFilter.frequency.exponentialRampToValueAtTime(80, now + 0.58);
     osc.connect(oscFilter);
     oscFilter.connect(oscGain);
-    oscGain.connect(ctx.destination);
+    oscGain.connect(this.getOutput(ctx));
     osc.start(now);
     osc.stop(now + 0.64);
 
@@ -296,7 +320,7 @@ class TankSoundEngine {
     noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.92);
     noise.connect(filter);
     filter.connect(noiseGain);
-    noiseGain.connect(ctx.destination);
+    noiseGain.connect(this.getOutput(ctx));
     noise.start(now);
     noise.stop(now + 0.96);
   }
@@ -315,7 +339,7 @@ class TankSoundEngine {
     gain.gain.setValueAtTime(0.19 * atten, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getOutput(ctx));
     osc.start(now);
     osc.stop(now + 0.29);
 
@@ -330,7 +354,7 @@ class TankSoundEngine {
     nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
     noise.connect(filter);
     filter.connect(nGain);
-    nGain.connect(ctx.destination);
+    nGain.connect(this.getOutput(ctx));
     noise.start(now);
     noise.stop(now + 0.38);
   }
@@ -349,7 +373,7 @@ class TankSoundEngine {
     gain.gain.setValueAtTime(0.26 * atten, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getOutput(ctx));
     osc.start(now);
     osc.stop(now + 0.46);
 
@@ -364,7 +388,7 @@ class TankSoundEngine {
     nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
     noise.connect(filter);
     filter.connect(nGain);
-    nGain.connect(ctx.destination);
+    nGain.connect(this.getOutput(ctx));
     noise.start(now);
     noise.stop(now + 0.58);
   }
@@ -382,7 +406,7 @@ class TankSoundEngine {
     gain.gain.setValueAtTime(arc === 'rear' ? 0.3 : 0.22, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getOutput(ctx));
     osc.start(now);
     osc.stop(now + 0.28);
 
@@ -396,7 +420,7 @@ class TankSoundEngine {
     nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
     noise.connect(filter);
     filter.connect(nGain);
-    nGain.connect(ctx.destination);
+    nGain.connect(this.getOutput(ctx));
     noise.start(now);
     noise.stop(now + 0.22);
   }
@@ -415,7 +439,7 @@ class TankSoundEngine {
       gain.gain.setValueAtTime(0.11, start);
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.38);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutput(ctx));
       osc.start(start);
       osc.stop(start + 0.4);
     });
@@ -436,7 +460,7 @@ class TankSoundEngine {
       gain.gain.setValueAtTime(0.12, start);
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.38);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutput(ctx));
       osc.start(start);
       osc.stop(start + 0.4);
     });
@@ -458,7 +482,7 @@ class TankSoundEngine {
       gain.gain.setValueAtTime(0.18, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutput(ctx));
       osc.start(t);
       osc.stop(t + 0.18);
     });
@@ -477,7 +501,7 @@ class TankSoundEngine {
     nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
     noise.connect(filter);
     filter.connect(nGain);
-    nGain.connect(ctx.destination);
+    nGain.connect(this.getOutput(ctx));
     noise.start(now);
     noise.stop(now + 0.6);
   }
@@ -498,7 +522,7 @@ class TankSoundEngine {
     nGain.gain.exponentialRampToValueAtTime(0.001, now + (destroyed ? 0.62 : 0.2));
     noise.connect(filter);
     filter.connect(nGain);
-    nGain.connect(ctx.destination);
+    nGain.connect(this.getOutput(ctx));
     noise.start(now);
     noise.stop(now + (destroyed ? 0.64 : 0.22));
 
@@ -511,7 +535,7 @@ class TankSoundEngine {
       g.gain.setValueAtTime(0.24, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
       osc.connect(g);
-      g.connect(ctx.destination);
+      g.connect(this.getOutput(ctx));
       osc.start(now);
       osc.stop(now + 0.48);
     }
@@ -545,7 +569,7 @@ class TankSoundEngine {
       subOsc.connect(subGain);
       subGain.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutput(ctx));
 
       osc.start();
       subOsc.start();
@@ -670,7 +694,7 @@ class TankSoundEngine {
       subOsc.connect(subGain);
       subGain.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutput(ctx));
 
       osc.start();
       subOsc.start();
@@ -759,7 +783,7 @@ class TankSoundEngine {
     if (this.menuMusicGain) return this.menuMusicGain;
     const bus = ctx.createGain();
     bus.gain.value = 0;
-    bus.connect(ctx.destination);
+    bus.connect(this.getOutput(ctx));
     this.menuMusicGain = bus;
     return bus;
   }

@@ -32,6 +32,15 @@ import {
   markMissionCompleted,
   saveCampaignProgress,
 } from './game/missions';
+import {
+  GameSettings,
+  SETTINGS_LIMITS,
+  clampMouseSensitivity,
+  clampVolume,
+  loadGameSettings,
+  saveGameSettings,
+} from './game/settings';
+import { tankSound } from './game/sound';
 
 const CLASS_ORDER: readonly TankClassId[] = ['light', 'medium', 'heavy'];
 
@@ -227,6 +236,7 @@ export default function App() {
   const [campaignProgress, setCampaignProgress] = useState<CampaignProgress>(() =>
     loadCampaignProgress(),
   );
+  const [gameSettings, setGameSettings] = useState<GameSettings>(() => loadGameSettings());
   const initialMission = getMissionById(getInitialMissionId());
   const initialClassSpec = getTankClassSpec(getInitialTankClass());
   const [hud, setHud] = useState<HudTelemetry>(() =>
@@ -439,6 +449,26 @@ export default function App() {
   const handleSelectClass = useCallback((cls: TankClassId) => {
     setSelectedClass(cls);
     engineRef.current?.setTankClass(cls);
+  }, []);
+
+  const handleVolumeChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const volume = clampVolume(Number(e.target.value));
+    tankSound.setMasterVolume(volume);
+    setGameSettings((prev) => {
+      const next = { ...prev, volume };
+      saveGameSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleSensitivityChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const mouseSensitivity = clampMouseSensitivity(Number(e.target.value));
+    engineRef.current?.setMouseSensitivity(mouseSensitivity);
+    setGameSettings((prev) => {
+      const next = { ...prev, mouseSensitivity };
+      saveGameSettings(next);
+      return next;
+    });
   }, []);
 
   const handleSelectMission = useCallback(
@@ -2031,9 +2061,66 @@ export default function App() {
             >
               Paused
             </h2>
-            <p className="text-sm text-[#c7b896] mb-6">
+            <p className="text-sm text-[#c7b896] mb-4">
               Armor {hud.playerHp}/{hud.playerMaxHp} · Hostiles {hud.enemiesRemaining}/{hud.enemiesTotal} · Heading {String(hud.headingDeg).padStart(3, '0')}°
             </p>
+
+            {/* Settings Panel */}
+            <div
+              className="border-y border-[#96896b]/30 py-3.5 mb-5"
+              data-testid="pause-settings-panel"
+            >
+              <div className="font-display text-[11px] font-bold tracking-widest uppercase text-[#e6b85c] mb-3">
+                Settings
+              </div>
+              <div className="flex flex-col gap-3">
+                <label className="flex flex-col gap-1.5">
+                  <span className="flex items-center justify-between text-xs font-medium text-[#e6dcc4]">
+                    <span>Volume</span>
+                    <span
+                      className="font-display font-bold tabular-nums text-[#f3ecdc]"
+                      data-testid="settings-volume-value"
+                    >
+                      {Math.round(gameSettings.volume * 100)}%
+                    </span>
+                  </span>
+                  <input
+                    type="range"
+                    data-testid="settings-volume-slider"
+                    min={SETTINGS_LIMITS.minVolume}
+                    max={SETTINGS_LIMITS.maxVolume}
+                    step={0.01}
+                    value={gameSettings.volume}
+                    onChange={handleVolumeChange}
+                    aria-label="Volume"
+                    className="w-full h-1.5 accent-[#7da052] bg-[#161812] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1.5">
+                  <span className="flex items-center justify-between text-xs font-medium text-[#e6dcc4]">
+                    <span>Mouse Sensitivity</span>
+                    <span
+                      className="font-display font-bold tabular-nums text-[#f3ecdc]"
+                      data-testid="settings-sensitivity-value"
+                    >
+                      {gameSettings.mouseSensitivity.toFixed(2)}x
+                    </span>
+                  </span>
+                  <input
+                    type="range"
+                    data-testid="settings-sensitivity-slider"
+                    min={SETTINGS_LIMITS.minSensitivity}
+                    max={SETTINGS_LIMITS.maxSensitivity}
+                    step={0.05}
+                    value={gameSettings.mouseSensitivity}
+                    onChange={handleSensitivityChange}
+                    aria-label="Mouse sensitivity"
+                    className="w-full h-1.5 accent-[#7da052] bg-[#161812] cursor-pointer"
+                  />
+                </label>
+              </div>
+            </div>
 
             <div className="flex flex-col gap-2.5">
               <button

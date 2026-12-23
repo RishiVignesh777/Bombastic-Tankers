@@ -7,6 +7,7 @@ import { TreadDustPool } from './dustPool';
 import { BallisticEffectsPool } from './effectsPool';
 import { SmokeScreenPool } from './smokePool';
 import { tankSound } from './sound';
+import { clampMouseSensitivity, loadGameSettings } from './settings';
 import { groundHeightAt, setActiveTerrainConfig } from './terrain';
 import {
   MissionId,
@@ -342,6 +343,7 @@ export class TankArenaEngine {
 
   // Cursor aiming state
   private chaseAimActive = false;
+  private mouseSensitivity = 1;
   private gunnerTargetYaw = 0;
   private gunnerTargetPitch = 0.03;
   private lastPointerX: number | null = null;
@@ -639,6 +641,9 @@ export class TankArenaEngine {
     this.renderer.domElement.addEventListener('contextmenu', this.onContextMenuBound);
     window.addEventListener('blur', this.onBlurBound);
     document.addEventListener('visibilitychange', this.onVisibilityBound);
+    const savedSettings = loadGameSettings();
+    this.mouseSensitivity = savedSettings.mouseSensitivity;
+    tankSound.setMasterVolume(savedSettings.volume);
     tankSound.setMenuMusicActive(this.phase === 'title');
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound);
@@ -759,6 +764,14 @@ export class TankArenaEngine {
       tankSound.updateTurretHum(0, false);
     }
     this.callbacks.onPhaseChange(next);
+  }
+
+  public getMouseSensitivity(): number {
+    return this.mouseSensitivity;
+  }
+
+  public setMouseSensitivity(value: number): void {
+    this.mouseSensitivity = clampMouseSensitivity(value);
   }
 
   public toggleCameraMode(): void {
@@ -1082,8 +1095,10 @@ export class TankArenaEngine {
     if (rect.width <= 0 || rect.height <= 0) return;
 
     if (this.cameraMode === 'chase') {
-      _mouseNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      _mouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const rawX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const rawY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      _mouseNdc.x = THREE.MathUtils.clamp(rawX * this.mouseSensitivity, -1, 1);
+      _mouseNdc.y = THREE.MathUtils.clamp(rawY * this.mouseSensitivity, -1, 1);
       this.chaseAimActive = true;
     } else {
       let dx = 0;
@@ -1095,9 +1110,11 @@ export class TankArenaEngine {
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
 
-      this.gunnerTargetYaw = normalizeAngle(this.gunnerTargetYaw - dx * 0.0022);
+      this.gunnerTargetYaw = normalizeAngle(
+        this.gunnerTargetYaw - dx * 0.0022 * this.mouseSensitivity,
+      );
       this.gunnerTargetPitch = THREE.MathUtils.clamp(
-        this.gunnerTargetPitch - dy * 0.0018,
+        this.gunnerTargetPitch - dy * 0.0018 * this.mouseSensitivity,
         TANK_PARAMS.minBarrelPitch,
         TANK_PARAMS.maxBarrelPitch,
       );
