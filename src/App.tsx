@@ -2019,6 +2019,7 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="pause-title"
+          data-testid="pause-menu"
         >
           <div className="w-full max-w-sm bg-[#262820] border border-[#96896b]/60 p-6 text-[#f3ecdc] shadow-xl">
             <span className="font-display text-[11px] font-bold tracking-widest uppercase text-[#e6b85c]">
@@ -2028,7 +2029,7 @@ export default function App() {
               id="pause-title"
               className="font-display text-2xl font-bold tracking-wider uppercase mt-0.5 mb-2"
             >
-              Simulation Paused
+              Paused
             </h2>
             <p className="text-sm text-[#c7b896] mb-6">
               Armor {hud.playerHp}/{hud.playerMaxHp} · Hostiles {hud.enemiesRemaining}/{hud.enemiesTotal} · Heading {String(hud.headingDeg).padStart(3, '0')}°
@@ -2037,24 +2038,19 @@ export default function App() {
             <div className="flex flex-col gap-2.5">
               <button
                 type="button"
+                data-testid="pause-resume-btn"
                 onClick={handleResume}
                 className="w-full py-2.5 px-4 bg-[#53603c] hover:bg-[#627147] text-[#f6f1e4] font-display font-semibold text-sm tracking-wider uppercase border border-[#2c331f] cursor-pointer transition-colors"
               >
-                Resume Combat
+                Resume
               </button>
               <button
                 type="button"
+                data-testid="pause-restart-btn"
                 onClick={handleReset}
                 className="w-full py-2.5 px-4 bg-[#34372c] hover:bg-[#414537] text-[#f3ecdc] font-display font-semibold text-sm tracking-wider uppercase border border-[#96896b]/40 cursor-pointer transition-colors"
               >
-                Restart Mission
-              </button>
-              <button
-                type="button"
-                onClick={handleReturnTitle}
-                className="w-full py-2.5 px-4 bg-transparent hover:bg-[#34372c] text-[#c7b896] font-display font-semibold text-sm tracking-wider uppercase border border-[#96896b]/30 cursor-pointer transition-colors"
-              >
-                Campaign Menu
+                Restart
               </button>
             </div>
           </div>
