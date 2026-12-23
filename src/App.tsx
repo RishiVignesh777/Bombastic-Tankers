@@ -221,6 +221,7 @@ export default function App() {
   const lastRadarRef = useRef<RadarFrameData | null>(null);
 
   const [phase, setPhase] = useState<GamePhase>(getInitialPhase);
+  const [showMissionSelect, setShowMissionSelect] = useState(false);
   const [selectedClass, setSelectedClass] = useState<TankClassId>(getInitialTankClass);
   const [selectedMissionId, setSelectedMissionId] = useState<MissionId>(getInitialMissionId);
   const [campaignProgress, setCampaignProgress] = useState<CampaignProgress>(() =>
@@ -451,6 +452,7 @@ export default function App() {
 
   const handleOpenBriefing = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
+    setShowMissionSelect(false);
     document.body.dataset.state = 'briefing';
     setPhase('briefing');
     engineRef.current?.setPhase('briefing');
@@ -458,6 +460,7 @@ export default function App() {
 
   const handleLaunchMission = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
+    setShowMissionSelect(false);
     document.body.dataset.state = 'playing';
     setPhase('playing');
     engineRef.current?.setPhase('playing');
@@ -514,6 +517,7 @@ export default function App() {
         ? hud.missionId
         : selectedMissionId;
       setSelectedMissionId(targetId);
+      setShowMissionSelect(false);
       engineRef.current?.resetTank('title');
       document.body.dataset.state = 'title';
       setPhase('title');
@@ -546,61 +550,126 @@ export default function App() {
       {/* Isolated WebGL canvas mount */}
       <div ref={mountRef} className="fixed inset-0" />
 
-      {/* Title / Campaign Select Overlay */}
-      {phase === 'title' && (
+      {/* Title / Start Screen Overlay */}
+      {phase === 'title' && !showMissionSelect && (
+        <div
+          className="fixed inset-0 z-10 pointer-events-none flex flex-col items-center justify-between px-6 py-10 sm:py-12"
+          data-testid="title-screen"
+        >
+          <div className="flex flex-col items-center text-center mt-2 sm:mt-4">
+            <div className="flex items-center justify-center gap-3.5 sm:gap-4 mb-2">
+              <svg
+                viewBox="0 0 48 32"
+                className="w-12 h-8 sm:w-16 sm:h-10 shrink-0 drop-shadow-[0_1px_0_rgba(255,248,232,0.55)]"
+                aria-hidden="true"
+              >
+                <path
+                  d="M6 21 L12 13 L34 13 L41 21 Z"
+                  fill="#495336"
+                  stroke="#1f211a"
+                  strokeWidth="2"
+                />
+                <path
+                  d="M15 13 L18 7 L29 7 L31 13 Z"
+                  fill="#5a6643"
+                  stroke="#1f211a"
+                  strokeWidth="2"
+                />
+                <rect
+                  x="30"
+                  y="9"
+                  width="15"
+                  height="2.8"
+                  rx="1"
+                  fill="#2f322c"
+                  stroke="#1f211a"
+                  strokeWidth="1.2"
+                />
+                <rect
+                  x="4"
+                  y="21"
+                  width="39"
+                  height="6"
+                  rx="3"
+                  fill="#262822"
+                  stroke="#161714"
+                  strokeWidth="1.8"
+                />
+                <circle cx="10" cy="24" r="1.7" fill="#8f7e5d" />
+                <circle cx="17" cy="24" r="1.7" fill="#8f7e5d" />
+                <circle cx="24" cy="24" r="1.7" fill="#8f7e5d" />
+                <circle cx="31" cy="24" r="1.7" fill="#8f7e5d" />
+                <circle cx="38" cy="24" r="1.7" fill="#8f7e5d" />
+              </svg>
+              <h1
+                className="font-display text-5xl sm:text-7xl font-bold tracking-[0.08em] uppercase text-[#21231b] leading-none"
+                style={{ textShadow: '0 2px 0 rgba(255,248,232,0.65)' }}
+              >
+                Desert Armor
+              </h1>
+            </div>
+            <div className="h-[2px] w-44 sm:w-64 bg-[#3d3a2d]/55 mb-2.5" aria-hidden="true" />
+            <p
+              className="font-display text-xs sm:text-sm font-semibold tracking-[0.26em] uppercase text-[#363428]"
+              style={{ textShadow: '0 1px 0 rgba(255,248,232,0.55)' }}
+            >
+              {selectedMission.code} · {selectedMission.name}
+            </p>
+          </div>
+
+          <div className="flex flex-col items-center gap-3 pointer-events-auto mb-1">
+            <div className="flex items-center gap-3 flex-wrap justify-center">
+              <button
+                type="button"
+                data-start="true"
+                data-testid="start-game-btn"
+                onClick={handleLaunchMission}
+                className="px-12 py-3.5 bg-[#475234] hover:bg-[#55623f] active:bg-[#3b442b] text-[#f6f1e4] font-display font-bold text-lg sm:text-xl tracking-[0.16em] uppercase border-2 border-[#232819] shadow-[0_4px_0_#1e2315] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#23251d]"
+              >
+                Start
+              </button>
+              <button
+                type="button"
+                data-testid="open-mission-select-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setShowMissionSelect(true);
+                }}
+                className="px-5 py-3.5 bg-[#23251e]/85 hover:bg-[#2c2f26]/95 text-[#e9e1cc] font-display font-semibold text-sm tracking-[0.12em] uppercase border-2 border-[#8e8269]/75 shadow-[0_4px_0_#181a14] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#23251d]"
+              >
+                Mission Select
+              </button>
+            </div>
+            <p className="text-xs sm:text-sm font-medium tracking-wide text-[#2d2c24] bg-[#ebe2cd]/78 px-3.5 py-1.5 border border-[#8e8269]/45">
+              WASD Drive · Mouse Aim · LMB Fire · RMB / V Sight · E / Space Smoke · P Pause
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Campaign & Vehicle Selection Overlay (opened from Mission Select) */}
+      {phase === 'title' && showMissionSelect && (
         <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between px-6 py-6 sm:px-9 sm:py-7">
           <div className="max-w-3xl pointer-events-auto">
             <div className="flex items-center justify-between gap-4 flex-wrap mb-2">
               <div className="flex items-center gap-3">
-                <svg
-                  viewBox="0 0 48 32"
-                  className="w-11 h-7 shrink-0"
-                  aria-hidden="true"
+                <button
+                  type="button"
+                  data-testid="back-to-title-btn"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setShowMissionSelect(false);
+                  }}
+                  className="px-2.5 py-1.5 bg-[#23251e]/85 hover:bg-[#2e3128] border border-[#96896b]/70 text-[#e6dcc4] font-display text-xs font-bold tracking-wider uppercase cursor-pointer transition-colors"
                 >
-                  <path
-                    d="M6 21 L12 13 L34 13 L41 21 Z"
-                    fill="#495336"
-                    stroke="#1f211a"
-                    strokeWidth="2"
-                  />
-                  <path
-                    d="M15 13 L18 7 L29 7 L31 13 Z"
-                    fill="#5a6643"
-                    stroke="#1f211a"
-                    strokeWidth="2"
-                  />
-                  <rect
-                    x="30"
-                    y="9"
-                    width="15"
-                    height="2.8"
-                    rx="1"
-                    fill="#2f322c"
-                    stroke="#1f211a"
-                    strokeWidth="1.2"
-                  />
-                  <rect
-                    x="4"
-                    y="21"
-                    width="39"
-                    height="6"
-                    rx="3"
-                    fill="#262822"
-                    stroke="#161714"
-                    strokeWidth="1.8"
-                  />
-                  <circle cx="10" cy="24" r="1.7" fill="#8f7e5d" />
-                  <circle cx="17" cy="24" r="1.7" fill="#8f7e5d" />
-                  <circle cx="24" cy="24" r="1.7" fill="#8f7e5d" />
-                  <circle cx="31" cy="24" r="1.7" fill="#8f7e5d" />
-                  <circle cx="38" cy="24" r="1.7" fill="#8f7e5d" />
-                </svg>
-                <h1
-                  className="font-display text-3xl sm:text-4xl font-bold tracking-wider uppercase text-[#23251d]"
+                  Back
+                </button>
+                <h2
+                  className="font-display text-2xl sm:text-3xl font-bold tracking-wider uppercase text-[#23251d]"
                   style={{ textShadow: '0 1px 0 rgba(255,248,232,0.55)' }}
                 >
                   Desert Armor
-                </h1>
+                </h2>
               </div>
 
               <span

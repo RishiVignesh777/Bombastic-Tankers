@@ -1131,7 +1131,7 @@ export class TankArenaEngine {
 
     if (this.phase === 'title') {
       if (code === 'Enter' || code === 'Space') {
-        this.setPhase('briefing');
+        this.setPhase('playing');
       } else {
         tankSound.unlockMenuMusic();
       }
