@@ -41,6 +41,11 @@ import {
   saveGameSettings,
 } from './game/settings';
 import { tankSound } from './game/sound';
+import {
+  TRANSITION_TIMING,
+  shouldFadePhaseChange,
+  shouldUseSceneVeil,
+} from './game/transitions';
 
 const CLASS_ORDER: readonly TankClassId[] = ['light', 'medium', 'heavy'];
 
@@ -230,6 +235,14 @@ export default function App() {
   const lastRadarRef = useRef<RadarFrameData | null>(null);
 
   const [phase, setPhase] = useState<GamePhase>(getInitialPhase);
+  const [displayedPhase, setDisplayedPhase] = useState<GamePhase>(getInitialPhase);
+  const [screenOpacity, setScreenOpacity] = useState<number>(1);
+  const [veilOpacity, setVeilOpacity] = useState<number>(0);
+  const [isTransitioning, setIsTransitioning] = useState<boolean>(false);
+  const displayedPhaseRef = useRef<GamePhase>(phase);
+  const pendingTargetRef = useRef<GamePhase | null>(null);
+  const transitionTimerRef = useRef<number | null>(null);
+  const fadeInRafRef = useRef<number | null>(null);
   const [showMissionSelect, setShowMissionSelect] = useState(false);
   const [selectedClass, setSelectedClass] = useState<TankClassId>(getInitialTankClass);
   const [selectedMissionId, setSelectedMissionId] = useState<MissionId>(getInitialMissionId);
@@ -353,7 +366,83 @@ export default function App() {
   }, [hud.gameOutcome, hud.missionId]);
 
   useEffect(() => {
-    if (phase === 'playing') {
+    displayedPhaseRef.current = displayedPhase;
+  }, [displayedPhase]);
+
+  const prefersReducedMotion = useCallback((): boolean => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }, []);
+
+  const clearTransitionTimers = useCallback(() => {
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    if (fadeInRafRef.current !== null) {
+      window.cancelAnimationFrame(fadeInRafRef.current);
+      fadeInRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearTransitionTimers();
+    };
+  }, [clearTransitionTimers]);
+
+  const runScreenTransition = useCallback(
+    (nextPhase: GamePhase, applyTargetState: () => void) => {
+      const fromPhase = displayedPhaseRef.current;
+      clearTransitionTimers();
+
+      if (!shouldFadePhaseChange(fromPhase, nextPhase) || prefersReducedMotion()) {
+        pendingTargetRef.current = null;
+        applyTargetState();
+        displayedPhaseRef.current = nextPhase;
+        setDisplayedPhase(nextPhase);
+        setScreenOpacity(1);
+        setVeilOpacity(0);
+        setIsTransitioning(false);
+        return;
+      }
+
+      const useVeil = shouldUseSceneVeil(fromPhase, nextPhase);
+      pendingTargetRef.current = nextPhase;
+      setIsTransitioning(true);
+      setScreenOpacity(0);
+      if (useVeil) {
+        setVeilOpacity(TRANSITION_TIMING.veilPeakOpacity);
+      }
+
+      transitionTimerRef.current = window.setTimeout(() => {
+        transitionTimerRef.current = null;
+        applyTargetState();
+        displayedPhaseRef.current = nextPhase;
+        setDisplayedPhase(nextPhase);
+        fadeInRafRef.current = window.requestAnimationFrame(() => {
+          fadeInRafRef.current = null;
+          pendingTargetRef.current = null;
+          setScreenOpacity(1);
+          setVeilOpacity(0);
+          setIsTransitioning(false);
+        });
+      }, TRANSITION_TIMING.fadeOutMs);
+    },
+    [clearTransitionTimers, prefersReducedMotion],
+  );
+
+  // Sync engine-initiated phase transitions (victory/defeat gameover, keyboard Enter/Escape)
+  useEffect(() => {
+    if (phase === displayedPhaseRef.current) return;
+    if (pendingTargetRef.current === phase) return;
+    runScreenTransition(phase, () => {
+      // State already updated by engine; swap displayedPhase at fade midpoint
+    });
+  }, [phase, runScreenTransition]);
+
+  useEffect(() => {
+    if (displayedPhase === 'playing') {
       if (lastProjectionsRef.current.length > 0) {
         applyEnemyProjections(lastProjectionsRef.current);
       }
@@ -361,7 +450,7 @@ export default function App() {
         applyRadarFrame(lastRadarRef.current);
       }
     }
-  }, [phase, hud.enemies, hud.allies, applyEnemyProjections, applyRadarFrame]);
+  }, [displayedPhase, hud.enemies, hud.allies, applyEnemyProjections, applyRadarFrame]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -480,35 +569,47 @@ export default function App() {
     [campaignProgress],
   );
 
-  const handleOpenBriefing = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
-    e?.currentTarget.blur();
-    setShowMissionSelect(false);
-    document.body.dataset.state = 'briefing';
-    setPhase('briefing');
-    engineRef.current?.setPhase('briefing');
-  }, []);
+  const handleOpenBriefing = useCallback(
+    (e?: React.MouseEvent<HTMLButtonElement>) => {
+      e?.currentTarget.blur();
+      runScreenTransition('briefing', () => {
+        setShowMissionSelect(false);
+        document.body.dataset.state = 'briefing';
+        setPhase('briefing');
+        engineRef.current?.setPhase('briefing');
+      });
+    },
+    [runScreenTransition],
+  );
 
-  const handleLaunchMission = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
-    e?.currentTarget.blur();
-    setShowMissionSelect(false);
-    document.body.dataset.state = 'playing';
-    setPhase('playing');
-    engineRef.current?.setPhase('playing');
-  }, []);
+  const handleLaunchMission = useCallback(
+    (e?: React.MouseEvent<HTMLButtonElement>) => {
+      e?.currentTarget.blur();
+      runScreenTransition('playing', () => {
+        setShowMissionSelect(false);
+        document.body.dataset.state = 'playing';
+        setPhase('playing');
+        engineRef.current?.setPhase('playing');
+      });
+    },
+    [runScreenTransition],
+  );
 
   const handleNextMission = useCallback(
     (e?: React.MouseEvent<HTMLButtonElement>) => {
       e?.currentTarget.blur();
       const nextId = getNextMissionId(hud.missionId);
-      if (!nextId) {
-        setSelectedMissionId(1);
-        engineRef.current?.loadMission(1, 'briefing');
-        return;
-      }
-      setSelectedMissionId(nextId);
-      engineRef.current?.loadMission(nextId, 'briefing');
+      runScreenTransition('briefing', () => {
+        if (!nextId) {
+          setSelectedMissionId(1);
+          engineRef.current?.loadMission(1, 'briefing');
+          return;
+        }
+        setSelectedMissionId(nextId);
+        engineRef.current?.loadMission(nextId, 'briefing');
+      });
     },
-    [hud.missionId],
+    [hud.missionId, runScreenTransition],
   );
 
   const handlePause = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
@@ -525,10 +626,15 @@ export default function App() {
     engineRef.current?.setPhase('playing');
   }, []);
 
-  const handleReset = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
-    e?.currentTarget.blur();
-    engineRef.current?.resetTank('playing');
-  }, []);
+  const handleReset = useCallback(
+    (e?: React.MouseEvent<HTMLButtonElement>) => {
+      e?.currentTarget.blur();
+      runScreenTransition('playing', () => {
+        engineRef.current?.resetTank('playing');
+      });
+    },
+    [runScreenTransition],
+  );
 
   const handleToggleSight = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
@@ -546,13 +652,15 @@ export default function App() {
       const targetId = isMissionUnlocked(campaignProgress, hud.missionId)
         ? hud.missionId
         : selectedMissionId;
-      setSelectedMissionId(targetId);
-      setShowMissionSelect(false);
-      engineRef.current?.resetTank('title');
-      document.body.dataset.state = 'title';
-      setPhase('title');
+      runScreenTransition('title', () => {
+        setSelectedMissionId(targetId);
+        setShowMissionSelect(false);
+        engineRef.current?.resetTank('title');
+        document.body.dataset.state = 'title';
+        setPhase('title');
+      });
     },
-    [campaignProgress, hud.missionId, selectedMissionId],
+    [campaignProgress, hud.missionId, runScreenTransition, selectedMissionId],
   );
 
   const activeMission = getMissionById(hud.missionId);
@@ -580,8 +688,33 @@ export default function App() {
       {/* Isolated WebGL canvas mount */}
       <div ref={mountRef} className="fixed inset-0" />
 
+      {/* Subtle scene veil to mask 3D camera cuts during cross-screen fades */}
+      <div
+        className="fixed inset-0 z-[5] pointer-events-none bg-[#1c1e17] transition-opacity ease-out"
+        style={{
+          opacity: veilOpacity,
+          transitionDuration: `${veilOpacity > 0 ? TRANSITION_TIMING.fadeOutMs : TRANSITION_TIMING.fadeInMs}ms`,
+        }}
+        data-testid="scene-transition-veil"
+        aria-hidden="true"
+      />
+
+      {/* Screen Transition Fade Layer */}
+      <div
+        className={`fixed inset-0 z-10 pointer-events-none transition-opacity ease-out ${
+          isTransitioning ? '[&_*]:pointer-events-none' : ''
+        }`}
+        style={{
+          opacity: screenOpacity,
+          transitionDuration: `${screenOpacity === 0 ? TRANSITION_TIMING.fadeOutMs : TRANSITION_TIMING.fadeInMs}ms`,
+        }}
+        data-testid="screen-transition-layer"
+        data-displayed-phase={displayedPhase}
+        data-transitioning={isTransitioning ? 'true' : 'false'}
+      >
+
       {/* Title / Start Screen Overlay */}
-      {phase === 'title' && !showMissionSelect && (
+      {displayedPhase === 'title' && !showMissionSelect && (
         <div
           className="fixed inset-0 z-10 pointer-events-none flex flex-col items-center justify-between px-6 py-10 sm:py-12"
           data-testid="title-screen"
@@ -678,7 +811,7 @@ export default function App() {
       )}
 
       {/* Campaign & Vehicle Selection Overlay (opened from Mission Select) */}
-      {phase === 'title' && showMissionSelect && (
+      {displayedPhase === 'title' && showMissionSelect && (
         <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between px-6 py-6 sm:px-9 sm:py-7">
           <div className="max-w-3xl pointer-events-auto">
             <div className="flex items-center justify-between gap-4 flex-wrap mb-2">
@@ -907,9 +1040,9 @@ export default function App() {
       )}
 
       {/* Mission Briefing Overlay */}
-      {phase === 'briefing' && (
+      {displayedPhase === 'briefing' && (
         <div
-          className="fixed inset-0 z-20 flex items-center justify-center bg-[#181914]/45 p-4"
+          className="fixed inset-0 z-20 pointer-events-auto flex items-center justify-center bg-[#181914]/45 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="briefing-title"
@@ -1010,7 +1143,7 @@ export default function App() {
       )}
 
       {/* Active Combat & Tactical HUD */}
-      {phase === 'playing' && (
+      {displayedPhase === 'playing' && (
         <>
           {isGunner && (
             <div
@@ -2043,9 +2176,9 @@ export default function App() {
       )}
 
       {/* Pause Modal */}
-      {phase === 'paused' && (
+      {displayedPhase === 'paused' && (
         <div
-          className="fixed inset-0 z-20 flex items-center justify-center bg-[#181914]/55 p-4"
+          className="fixed inset-0 z-20 pointer-events-auto flex items-center justify-center bg-[#181914]/55 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pause-title"
@@ -2145,9 +2278,9 @@ export default function App() {
       )}
 
       {/* Mission Results Modal (Victory / Defeat) */}
-      {phase === 'gameover' && (
+      {displayedPhase === 'gameover' && (
         <div
-          className="fixed inset-0 z-20 flex items-center justify-center bg-[#181914]/65 p-4"
+          className="fixed inset-0 z-20 pointer-events-auto flex items-center justify-center bg-[#181914]/65 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="gameover-title"
@@ -2283,6 +2416,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      </div>
 
       {/* WebGL Context Lost Recovery Notice */}
       {contextLost && (
